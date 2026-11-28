@@ -41,6 +41,7 @@ python -m venv .venv && source .venv/bin/activate        # Windows: .venv\Script
 pip install -r requirements.txt
 python atsisiusti.py --rinkinys visi                     # station data -> duomenys/
 python demo.py --greitis 0.25                            # full chain demo + detection-time report
+python demo.py --greitis 0.25 --skydelis                 # same + web dashboard at http://127.0.0.1:8080
                                                          # (duomenys/*gnss_log*.txt phone logs are added automatically)
 python analize/anomaliju_paieska.py duomenys/*.txt       # offline analysis of phone (GnssLogger) logs
 python pedsakas.py duomenys/*.crx* --grafikas            # fingerprint catalogue -> analize/
@@ -62,6 +63,7 @@ Wazuh: load `wazuh/local_rules.xml` into the manager, add `wazuh/agento_konfigur
 | `pedsakas.py` | interference fingerprint and event catalogue |
 | `saltiniai.py` | source identification: time shape (stationary / passing / duty cycle), device types, sky-direction test, solar radio burst detection, moving or airborne source, several sources at one site |
 | `demo.py` | full demo with detection-time report |
+| `skydelis.py`, `skydelis/index.html` | web dashboard: live map, alert feed, per-event explanation, event catalogue (stdlib only) |
 | `atsisiusti.py` | EUREF data download |
 | `bendra.py` | distances, frequency bands, HMAC signatures |
 | `wazuh/` | Wazuh rules and agent config |

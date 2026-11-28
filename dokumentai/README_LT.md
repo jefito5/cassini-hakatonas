@@ -39,6 +39,7 @@ pip install -r requirements.txt
 
 # 2. Visa demonstracija vienu kartu (~3 min; --greitis 0.25 -> ~45 s)
 python demo.py
+python demo.py --skydelis                            # + skydelis naršyklėje http://127.0.0.1:8080
 python demo.py --telefonas duomenys/gnss_log_2021_12_30_15_32_49.txt   # konkretus telefono įrašas
 # Visi duomenys/*gnss_log*.txt prijungiami automatiškai (KAUNAS-TEL, KAUNAS-TEL2, ...); --be-telefono juos išjungia
 
@@ -101,6 +102,7 @@ atpažįsta tik iš AGC.
 | `sargas.py` | TCP serveris, koreliacija, šaltinio vieta, įspėjimai |
 | `imitatorius.py` | stoties / bokšto imitatorius su atakų ir gamtos įvykių modeliais |
 | `demo.py` | visa grandinė + aptikimo laiko ataskaita |
+| `skydelis.py`, `skydelis/index.html` | skydelis naršyklėje: žemėlapis, įvykiai gyvai, įvykio paaiškinimas, įvykių katalogas |
 | `pedsakas.py` | trukdžio pėdsakas: dažniai, plotis, vieta, laikas, klasė su paaiškinimu; pėdsakų katalogas |
 | `saltiniai.py` | šaltinio identifikavimas: laiko forma (stovintis, praeinantis, ciklas), prietaisų tipai, krypties testas, Saulės pliūpsnio atpažinimas, judantis šaltinis, orlaivis, keli šaltiniai vienoje vietoje |
 | `atsisiusti.py` | EUREF stočių failų parsisiuntimas (audros, ramios, eilinės dienos) |

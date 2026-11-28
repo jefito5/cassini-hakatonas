@@ -4,6 +4,7 @@
     python demo.py --greitis 0.5       # dvigubai greičiau
     python demo.py --telefonas duomenys/gnss_log_2021_12_30_15_32_49.txt   # konkretus telefono įrašas
     python demo.py --be-telefono       # tik stotys
+    python demo.py --skydelis          # kartu atidaro skydelį naršyklėje (http://127.0.0.1:8080)
 
 Telefono įrašai (GnssLogger .txt) duomenys/ aplanke randami automatiškai: visi failai, kurių pavadinime
 yra "gnss_log" (pvz. gnss_log_2021_12_30_15_32_49.txt arba prie_ktu_gnss_log_....txt).
@@ -42,6 +43,8 @@ def main():
     a.add_argument("--telefonas", default=None, help="konkretus GnssLogger .txt failas (kitaip imami visi " + TELEFONO_KELIAS + ")")
     a.add_argument("--be-telefono", action="store_true", help="nejungti telefono įrašų")
     a.add_argument("--epochu", type=int, default=None)
+    a.add_argument("--skydelis", action="store_true", help="paleisti skydelį naršyklėje (skydelis.py)")
+    a.add_argument("--prievadas", type=int, default=8080, help="skydelio prievadas")
     arg = a.parse_args()
 
     sc = json.load(open(SCENARIJUS, encoding="utf-8"))
@@ -53,6 +56,10 @@ def main():
 
     py = sys.executable
     procesai = [subprocess.Popen([py, "sargas.py", "--kp-failas", KP_FAILAS, "--isvestis", ISPEJIMAI])]
+    skydelis = None
+    if arg.skydelis:
+        skydelis = subprocess.Popen([py, "skydelis.py", "--ispejimai", ISPEJIMAI, "--prievadas", str(arg.prievadas), "--atidaryti"])
+        time.sleep(2)                                      # kad naršyklė spėtų atsidaryti iki pirmų įvykių
     time.sleep(1.5)
     t0 = time.time() + 4                                   # bendras startas visiems imitatoriams
     diena = sc.get("diena", "2026328")          # tik scenarijaus dienos failai (gali būti ir kitų dienų)
@@ -97,6 +104,12 @@ def main():
         procesai[0].terminate()
 
     ataskaita(sc, t0, arg.greitis)
+    if skydelis:
+        print(f"\nSkydelis vis dar veikia: http://127.0.0.1:{arg.prievadas}  (baigti – Ctrl+C)")
+        try:
+            skydelis.wait()
+        except KeyboardInterrupt:
+            skydelis.terminate()
 
 
 def ataskaita(sc, t0, greitis):

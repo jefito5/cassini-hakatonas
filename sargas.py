@@ -115,6 +115,16 @@ def rasti_tempimo_taska(stotys):
     return {"lat": round(y / 111.32, 3), "lon": round(x / kx, 3)}
 
 
+def vietos_tekstas(v):
+    """{'lat': 54.6, 'lon': 20.3, 'iki_Karaliauciaus_km': 16} -> '54.6, 20.3 (~16 km nuo Karaliaučiaus)'."""
+    if not isinstance(v, dict):
+        return str(v)
+    tekstas = f"{v['lat']}, {v['lon']}"
+    if v.get("iki_Karaliauciaus_km") is not None:
+        tekstas += f" (~{v['iki_Karaliauciaus_km']} km nuo Karaliaučiaus)"
+    return tekstas
+
+
 class Sargas:
     def __init__(self, isvestis, kp):
         self.konfig = skaityti_stotis()
@@ -159,7 +169,11 @@ class Sargas:
                   "intervalas_s": st.intervalas_s, "taisykles": r["taisykles"],
                   "pasitikejimas": r.get("pasitikejimas", 0),
                   "juostu_pokytis_db": rod.get("juostu_pokytis_db"), "priezastis": p,
-                  "pedsakas": greitas_pedsakas(rod.get("juostu_pokytis_db") or {})}
+                  "pedsakas": greitas_pedsakas(rod.get("juostu_pokytis_db") or {}),
+                  # skydeliui: vieta žemėlapyje (telefonams – iš jų padėties) ir L1 pokytis pagal sistemas
+                  "platuma": st.lat, "ilguma": st.lon,
+                  "sistemu_l1_pokytis_db": rod.get("sistemu_l1_pokytis_db"),
+                  "agc_pokytis_db": rod.get("agc_pokytis_db")}
         if p == "normalu":
             self.ispeti("atsistatė", 3, st.kodas, f"signalai normalūs (buvo: {iv['ankstesne']})", **bendra)
             return
@@ -213,7 +227,7 @@ class Sargas:
                     taskas["iki_Karaliauciaus_km"] = round(atstumas_km(taskas["lat"], taskas["lon"], *KARALIAUCIUS))
                 self.ispeti("regioninis_klastojimas", 13, "REGIONAS",
                             f"KLASTOJIMAS {len(klast)} stotyse vienu metu: {', '.join(sorted(klast))}. "
-                            f"Melagingos padėtys tempiamos į tašką {taskas}.",
+                            f"Melagingos padėtys tempiamos į tašką {vietos_tekstas(taskas)}.",
                             stotys=sorted(atakuojamos), melagingos_padeties_taskas=taskas, duomenu_laikas=dl, epocha=ep)
             else:
                 matavimai = []
@@ -231,7 +245,7 @@ class Sargas:
                     vieta = "per mažai paveiktų stočių vietai nustatyti (reikia ≥ 3)"
                 self.ispeti("regioninis_trukdymas", 12, "REGIONAS",
                             f"TRUKDYMAS {len(atakuojamos)} stotyse: {', '.join(sorted(atakuojamos))}. "
-                            f"Tikėtina šaltinio vieta: {vieta}.",
+                            f"Tikėtina šaltinio vieta: {vietos_tekstas(vieta)}.",
                             stotys=sorted(atakuojamos), saltinio_vieta=vieta, duomenu_laikas=dl, epocha=ep)
         elif len(atakuojamos) < 2 and self.regionas:
             self.ispeti("regioninė_ataka_baigėsi", 3, "REGIONAS", "regioninė ataka nebestebima", duomenu_laikas=dl, epocha=ep)

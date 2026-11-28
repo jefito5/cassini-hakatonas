@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="lt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GNSS Sargas – skydelis</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+  :root {
+    --fonas: #f4f5f7; --kortele: #ffffff; --tekstas: #1c2430; --blankus: #5d6878; --linija: #dde1e7;
+    --ataka: #d92d20; --klastojimas: #7a3ee8; --gamta: #c27803; --gerai: #1f9d55; --nera: #9aa4b2;
+    --akcentas: #2563eb; --pazymeta: #eef3ff;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fonas: #0f141b; --kortele: #171e28; --tekstas: #e6ebf2; --blankus: #93a0b2; --linija: #2a3442;
+      --ataka: #f0524a; --klastojimas: #a477ff; --gamta: #e8a23a; --gerai: #3cc47c; --nera: #5f6b7b;
+      --akcentas: #6b9bff; --pazymeta: #1d2a40;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--fonas); color: var(--tekstas);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px;
+           padding: 10px 18px; background: var(--kortele); border-bottom: 1px solid var(--linija); }
+  header h1 { margin: 0; font-size: 18px; letter-spacing: .3px; }
+  header h1 span { color: var(--blankus); font-weight: 400; font-size: 13px; margin-left: 6px; }
+  .rodikliai { display: flex; flex-wrap: wrap; gap: 8px; }
+  .rodiklis { padding: 4px 10px; border: 1px solid var(--linija); border-radius: 8px; font-size: 13px; }
+  .rodiklis b { font-size: 15px; margin-right: 4px; }
+  .rodiklis.ataka b { color: var(--ataka); }
+  .rodiklis.gamta b { color: var(--gamta); }
+  .rysys { margin-left: auto; font-size: 12px; color: var(--blankus); display: flex; align-items: center; gap: 6px; }
+  .rysys i { width: 9px; height: 9px; border-radius: 50%; background: var(--nera); display: inline-block; }
+  .rysys.gyvas i { background: var(--gerai); }
+  .rysys.klaida i { background: var(--ataka); }
+  nav { display: flex; gap: 4px; padding: 8px 18px 0; }
+  nav button { border: 1px solid var(--linija); border-bottom: none; background: transparent; color: var(--blankus);
+               padding: 7px 14px; border-radius: 8px 8px 0 0; cursor: pointer; font: inherit; }
+  nav button.aktyvi { background: var(--kortele); color: var(--tekstas); font-weight: 600; }
+  main { padding: 0 18px 18px; }
+  .skiltis { background: var(--kortele); border: 1px solid var(--linija); border-radius: 0 10px 10px 10px; padding: 14px; }
+  .tinklelis { display: grid; grid-template-columns: minmax(0, 3fr) minmax(320px, 2fr); gap: 14px; }
+  @media (max-width: 960px) { .tinklelis { grid-template-columns: 1fr; } }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: var(--blankus); margin: 0 0 8px; }
+  #zemelapis { height: 460px; border-radius: 8px; border: 1px solid var(--linija); background: var(--fonas); }
+  .legenda { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--blankus); margin-top: 8px; }
+  .legenda i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+  .juostele { margin-top: 8px; padding: 8px 12px; border-radius: 8px; font-size: 13px; display: none; }
+  .juostele.rodoma { display: block; }
+  .juostele.orai { background: color-mix(in srgb, var(--gamta) 15%, transparent); border: 1px solid var(--gamta); }
+  .juostele.regionas { background: color-mix(in srgb, var(--ataka) 12%, transparent); border: 1px solid var(--ataka); }
+  .irankiai { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+  .irankiai button, .irankiai input { font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 6px;
+               border: 1px solid var(--linija); background: transparent; color: var(--tekstas); cursor: pointer; }
+  .irankiai input { cursor: text; min-width: 180px; }
+  .irankiai button.aktyvi { background: var(--akcentas); border-color: var(--akcentas); color: #fff; }
+  .irankiai .filtras { font-size: 12px; color: var(--blankus); }
+  #ivykiai { list-style: none; margin: 0; padding: 0; max-height: 476px; overflow-y: auto; }
+  #ivykiai li { display: grid; grid-template-columns: 4px 1fr auto; gap: 0 10px; padding: 8px 8px 8px 0;
+                border-bottom: 1px solid var(--linija); cursor: pointer; }
+  #ivykiai li:hover, #ivykiai li.pasirinktas { background: var(--pazymeta); }
+  #ivykiai li .zyme { border-radius: 3px; grid-row: span 2; }
+  #ivykiai .pav { font-weight: 600; }
+  #ivykiai .laikas { font-size: 12px; color: var(--blankus); font-variant-numeric: tabular-nums; text-align: right; }
+  #ivykiai .apr { grid-column: 2 / 4; font-size: 12px; color: var(--blankus); overflow: hidden;
+                  text-overflow: ellipsis; white-space: nowrap; }
+  .balas { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 10px;
+           color: #fff; background: var(--ataka); margin-left: 6px; vertical-align: 1px; }
+  .tuscia { color: var(--blankus); padding: 24px 8px; text-align: center; }
+  #detales { margin-top: 14px; }
+  .det-galva { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; margin-bottom: 6px; }
+  .det-galva h3 { margin: 0; font-size: 18px; }
+  .det-galva .kada { color: var(--blankus); font-size: 13px; }
+  .det-tinklelis { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; margin-top: 10px; }
+  .blokas { border: 1px solid var(--linija); border-radius: 8px; padding: 10px 12px; }
+  .blokas h4 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--blankus); }
+  .isvada { font-size: 15px; margin: 4px 0 0; }
+  .matuokle { height: 10px; border-radius: 5px; background: var(--linija); overflow: hidden; margin: 6px 0 2px; }
+  .matuokle div { height: 100%; }
+  .taisykles { list-style: none; margin: 0; padding: 0; }
+  .taisykles li { display: flex; gap: 8px; padding: 3px 0; font-size: 13px; }
+  .taisykles code { font-weight: 700; min-width: 36px; }
+  .taisykles .uz { color: var(--ataka); }
+  .taisykles .pries { color: var(--gerai); }
+  svg text { fill: var(--blankus); font-size: 11px; }
+  svg .stulp-ataka { fill: var(--ataka); } svg .stulp-vidut { fill: var(--gamta); } svg .stulp-sveikas { fill: var(--nera); }
+  svg .nulis { stroke: var(--blankus); } svg .riba { stroke: var(--ataka); stroke-dasharray: 4 3; }
+  details summary { cursor: pointer; color: var(--blankus); font-size: 12px; margin-top: 10px; }
+  pre { font-size: 11px; overflow-x: auto; background: var(--fonas); padding: 8px; border-radius: 6px; }
+  .lentele-dezute { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--linija); vertical-align: top; }
+  th { color: var(--blankus); font-weight: 600; font-size: 12px; position: sticky; top: 0; background: var(--kortele); }
+  tr.ataka td:first-child { box-shadow: inset 3px 0 var(--ataka); }
+  tr.gamta td:first-child { box-shadow: inset 3px 0 var(--gamta); }
+  td.kodel { color: var(--blankus); font-size: 12px; max-width: 420px; }
+  .suvestine { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .suvestine span { font-size: 12px; padding: 3px 8px; border-radius: 10px; border: 1px solid var(--linija); }
+  .stoties-zyme { background: transparent; border: none; box-shadow: none; font-weight: 700; font-size: 11px;
+                  color: var(--tekstas); padding: 0 0 0 4px; }
+  .stoties-zyme::before { display: none; }
+  .leaflet-tooltip.stoties-zyme { text-shadow: 0 0 3px var(--kortele), 0 0 3px var(--kortele); }
+</style>
+</head>
+<body>
+<header>
+  <h1>GNSS Sargas <span>palydovinės navigacijos trikdžių stebėsena</span></h1>
+  <div class="rodikliai">
+    <div class="rodiklis"><b id="r-stotys">0</b>stotys su duomenimis</div>
+    <div class="rodiklis ataka"><b id="r-aliarmai">0</b>aliarmai (Wazuh)</div>
+    <div class="rodiklis gamta"><b id="r-gamta">0</b>natūralūs įvykiai</div>
+    <div class="rodiklis"><b id="r-viso">0</b>įrašų iš viso</div>
+  </div>
+  <div class="rysys" id="rysys"><i></i><span>jungiamasi…</span></div>
+</header>
+
+<nav>
+  <button class="aktyvi" data-skiltis="gyvai">Gyvai</button>
+  <button data-skiltis="katalogas">Įvykių katalogas</button>
+</nav>
+
+<main>
+  <section class="skiltis" id="sk-gyvai">
+    <div class="tinklelis">
+      <div>
+        <h2>Žemėlapis</h2>
+        <div id="zemelapis"></div>
+        <div class="legenda">
+          <span><i style="background:var(--gerai)"></i>normalu</span>
+          <span><i style="background:var(--gamta)"></i>natūralus trikdis (tik žurnalas)</span>
+          <span><i style="background:var(--ataka)"></i>trukdymas</span>
+          <span><i style="background:var(--klastojimas)"></i>klastojimas</span>
+          <span><i style="background:var(--nera)"></i>duomenų dar nėra</span>
+          <span>✕ Karaliaučius</span>
+        </div>
+        <div class="juostele regionas" id="juostele-regionas"></div>
+        <div class="juostele orai" id="juostele-orai"></div>
+      </div>
+      <div>
+        <h2>Įvykiai</h2>
+        <div class="irankiai">
+          <button id="f-aliarmai" class="aktyvi">Tik aliarmai</button>
+          <button id="f-visi">Visi įvykiai</button>
+          <button id="f-atstatymai">+ atsistatymai</button>
+          <span class="filtras" id="f-stotis"></span>
+        </div>
+        <ul id="ivykiai"><li class="tuscia">Laukiama Sargo įspėjimų… Paleiskite <code>python demo.py</code> arba <code>python sargas.py</code>.</li></ul>
+      </div>
+    </div>
+    <div id="detales"></div>
+  </section>
+
+  <section class="skiltis" id="sk-katalogas" hidden>
+    <div class="irankiai">
+      <button data-katalogas="pedsakai" class="aktyvi">Pėdsakų katalogas</button>
+      <button data-katalogas="taisykles">Taisyklės: stotys</button>
+      <button data-katalogas="telefonai">Taisyklės: telefonai</button>
+      <input id="paieska" type="search" placeholder="Ieškoti (stotis, data, klasė…)">
+    </div>
+    <div class="suvestine" id="suvestine"></div>
+    <div class="lentele-dezute"><table id="lentele"></table></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+
+// ------------------------------------------------------------------ žodynai
+const PAVADINIMAI = {
+  trukdymas: "Trukdymas", klastojimas: "Klastojimas",
+  regioninis_trukdymas: "Regioninis trukdymas", regioninis_klastojimas: "Regioninis klastojimas",
+  "regioninė_ataka_baigėsi": "Regioninė ataka baigėsi", kosminiai_orai: "Kosminiai orai",
+  platus_naturalus_trikdis: "Platus natūralus trikdis", sniegas_ar_apledejimas: "Sniegas / apledėjimas",
+  irangos_gedimas: "Įrangos gedimas", atspindys_ar_uzstojimas: "Atspindys / užstojimas",
+  priemimo_salygu_pokytis: "Priėmimo sąlygų pokytis", uzstojimas_pagal_kauke: "Užstojimas (dangaus kaukė)",
+  jonosferos_trikdis: "Jonosferos trikdis", atspindys_kartojasi: "Atspindys (kartojasi kasdien)",
+  sistemos_anomalija: "Vienos sistemos anomalija", palydovo_gedimas: "Palydovo gedimas",
+  "atsistatė": "Atsistatė", netikras_pranesimas: "Netikras pranešimas", normalu: "Normalu"
+};
+const TAISYKLES = {
+  R1: ["Visos juostos krito kartu", "pries"], R2: ["L1 signalai įtartinai vienodi ir stiprūs", "uz"],
+  R3: ["Imtuvo padėtis neįmanomai pasikeitė", "uz"], R6: ["Imtuvo laikrodis nušoko", "uz"],
+  R7: ["AGC krito – į juostą atėjo papildomos radijo energijos", "uz"],
+  R8: ["L1 krito, o palyginimo juosta liko sveika", "uz"], R9: ["Dalis palydovų svyruoja (atspindžiai)", "pries"],
+  R10: ["Visos juostos kartu sustiprėjo", "pries"], R11: ["Kritę palydovai už kliūties (dangaus kaukė)", "pries"],
+  R12: ["L1 praranda sekimą, kitos juostos – ne", "uz"], R13: ["Jonosferos scintiliacija (ROTI)", "pries"],
+  R14: ["Tas pats buvo ir vakar (siderinė para)", "pries"], R15: ["L1 krito keliose sistemose vienu metu", "uz"],
+  R16: ["Tame pačiame dažnyje krito tik viena sistema", "pries"], R17: ["Pseudoatstumas nesutampa su faze", "uz"],
+  R18: ["Telefonas juda", "pries"], R19: ["Padėtį pateikė programa (MockLocation)", "uz"],
+  L1_sustiprejo: ["L1 sustiprėjo labiau nei kitos juostos", "uz"]
+};
+const JUOSTOS = [["5", "L5/E5a", "1176"], ["7", "E5b", "1207"], ["2", "L2", "1227"], ["6", "E6/B3", "1278"], ["1", "L1/E1", "1575"]];
+const SISTEMOS = [["G", "GPS"], ["E", "Galileo"], ["R", "GLONASS"], ["C", "BeiDou"]];
+const PAAISKINIMAI = {
+  trukdymas: "Į imtuvą patenka papildoma radijo energija: nukentėjo tik dalis dažnių, kitos juostos sveikos. Gamta taip neveikia – tikėtinas trukdytuvas.",
+  klastojimas: "Požymiai, kurių gamta sukelti negali: signalai per stiprūs ar per vienodi, padėtis arba laikas meluoja. Palydovinis laikas gali būti klaidingas.",
+  regioninis_trukdymas: "Trukdymas kelete stočių vienu metu – vienas galingas šaltinis. Vieta įvertinta pagal tai, kiek kur krito signalas.",
+  regioninis_klastojimas: "Kelių stočių melagingos padėtys tempiamos į tą patį tašką – koordinuotas klastojimas.",
+  kosminiai_orai: "Dauguma stočių vienu metu visose juostose, Kp indeksas aukštas – geomagnetinė audra, ne ataka.",
+  platus_naturalus_trikdis: "Daug stočių vienu metu visose juostose, bet Kp neaukštas. Ne L1 ataka, verta patikrinti.",
+  sniegas_ar_apledejimas: "Visos juostos krito palaipsniui ir panašiai – sniegas, apledėjimas ar kliūtis prie antenos.",
+  irangos_gedimas: "Visos juostos krito staigiai arba dingo daug palydovų – įrangos ar kabelio gedimas.",
+  atspindys_ar_uzstojimas: "Dalis palydovų svyruoja, vidurkis beveik nekinta – atspindžiai nuo aplinkos.",
+  jonosferos_trikdis: "Fazių skirtumas tarp juostų rodo jonosferos scintiliaciją – kosminiai orai, ne ataka.",
+  atspindys_kartojasi: "Tas pats signalo kritimas buvo ir vakar, kai palydovai buvo toje pačioje vietoje – aplinkos geometrija.",
+  sistemos_anomalija: "Tame pačiame dažnyje krito tik viena sistema (GPS arba Galileo) – radijo trukdys taip neveikia.",
+  uzstojimas_pagal_kauke: "Silpni tik palydovai, esantys už pastatų ar reljefo pagal dangaus kaukę.",
+  palydovo_gedimas: "Tas pats palydovas krito keliose stotyse vienu metu – palydovo problema, ne trukdymas.",
+  priemimo_salygu_pokytis: "Visos juostos kartu sustiprėjo – pasikeitė priėmimo sąlygos (pvz. nutirpo sniegas)."
+};
+
+// ------------------------------------------------------------------ būsena
+const bus = {
+  irasai: [], kitas: 0, stotys: {}, karaliaucius: null, busena: {},
+  filtras: "aliarmai", atstatymai: false, stotisFiltras: null, pasirinktas: null,
+  regionas: null, rodomasRegionas: null, orai: null, katalogas: null, katalogoTipas: "pedsakai"
+};
+
+const $ = (id) => document.getElementById(id);
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c])); }
+function kategorija(ip) {
+  if (!ip) return "nera";
+  if (ip.tipas === "atsistatė" || ip.priezastis === "normalu") return "gerai";
+  if (/klastojimas/.test(ip.tipas)) return "klastojimas";
+  if (ip.lygis >= 10) return "ataka";
+  return "gamta";
+}
+const SPALVA = { gerai: "--gerai", gamta: "--gamta", ataka: "--ataka", klastojimas: "--klastojimas", nera: "--nera" };
+function spalva(kat) { return getComputedStyle(document.documentElement).getPropertyValue(SPALVA[kat]).trim(); }
+function laikas(ip) {
+  const t = ip.duomenu_laikas || ip.laikas || "";
+  return { data: t.slice(0, 10), val: t.slice(11, 19) };
+}
+function fmtDb(v) { return (v > 0 ? "+" : "") + Number(v).toFixed(1) + " dB"; }
+
+// ------------------------------------------------------------------ žemėlapis
+const zem = { leaflet: !!window.L, ivykis: null, zymes: {}, sluoksniai: [] };
+function zemelapisInit() {
+  const el = $("zemelapis");
+  if (zem.leaflet) {
+    zem.m = L.map(el, { zoomSnap: 0.5 }).setView([55.6, 23.0], 6);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+      { maxZoom: 12, attribution: "© OpenStreetMap" }).addTo(zem.m);
+  } else {
+    el.innerHTML = '<svg id="svgzem" width="100%" height="100%"></svg>';
+  }
+}
+function projekcija(lat, lon) {             // atsarginis žemėlapis be interneto
+  const svg = $("svgzem"), w = svg.clientWidth || 600, h = svg.clientHeight || 460;
+  const x0 = 15.5, x1 = 30, y0 = 52.5, y1 = 60.5;
+  return [(lon - x0) / (x1 - x0) * w, h - (lat - y0) / (y1 - y0) * h];
+}
+function svgPiesti() {
+  const svg = $("svgzem"); if (!svg) return;
+  let h = '<text x="8" y="16">Žemėlapio pagrindas neįkeltas (nėra interneto) – rodomas stočių išdėstymas</text>';
+  if (bus.karaliaucius) { const [x, y] = projekcija(bus.karaliaucius.platuma, bus.karaliaucius.ilguma);
+    h += `<text x="${x - 5}" y="${y + 4}" style="font-size:16px">✕</text>`; }
+  if (bus.regionas && bus.regionas.vieta) { const [x, y] = projekcija(bus.regionas.vieta.lat, bus.regionas.vieta.lon);
+    h += `<circle cx="${x}" cy="${y}" r="22" fill="none" stroke="${spalva("ataka")}" stroke-dasharray="5 4" stroke-width="2"/>`; }
+  for (const [k, s] of Object.entries(bus.stotys)) {
+    if (s.platuma == null) continue;
+    const [x, y] = projekcija(s.platuma, s.ilguma), kat = kategorija(bus.busena[k]);
+    h += `<circle cx="${x}" cy="${y}" r="8" fill="${spalva(kat)}" stroke="#fff" stroke-width="2" data-stotis="${esc(k)}" style="cursor:pointer"/>` +
+         `<text x="${x + 11}" y="${y + 4}" style="font-weight:700">${esc(k)}</text>`;
+  }
+  svg.innerHTML = h;
+  svg.querySelectorAll("circle[data-stotis]").forEach((c) => c.addEventListener("click", () => pasirinktiStoti(c.dataset.stotis)));
+}
+function zemelapisAtnaujinti() {
+  if (!zem.leaflet) { svgPiesti(); return; }
+  if (bus.karaliaucius && !zem.kar) {
+    zem.kar = L.marker([bus.karaliaucius.platuma, bus.karaliaucius.ilguma], {
+      icon: L.divIcon({ className: "", html: '<div style="font-size:18px;line-height:18px;color:#555">✕</div>', iconSize: [18, 18], iconAnchor: [9, 9] })
+    }).bindTooltip("Karaliaučius").addTo(zem.m);
+  }
+  for (const [k, s] of Object.entries(bus.stotys)) {
+    if (s.platuma == null) continue;
+    const ip = bus.busena[k], kat = kategorija(ip), sp = spalva(kat);
+    const tekstas = `<b>${esc(k)}</b>${s.salis ? " · " + esc(s.salis) : ""}<br>${esc(ip ? (PAVADINIMAI[ip.priezastis] || PAVADINIMAI[ip.tipas] || ip.tipas) : "duomenų dar nėra")}` +
+                    (s.atstumas_km ? `<br>${esc(s.atstumas_km)} km iki Karaliaučiaus` : "");
+    let z = zem.zymes[k];
+    if (!z) {
+      z = L.circleMarker([s.platuma, s.ilguma], { radius: s.telefonas ? 6 : 9, weight: 2, color: "#fff", fillOpacity: 0.95 })
+        .addTo(zem.m).on("click", () => pasirinktiStoti(k));
+      z.bindTooltip(esc(k), { permanent: true, direction: "right", className: "stoties-zyme", offset: [6, 0] });
+      z.bindPopup("");
+      zem.zymes[k] = z;
+    }
+    z.setStyle({ fillColor: sp, radius: (kat === "ataka" || kat === "klastojimas") ? 12 : (s.telefonas ? 6 : 9) });
+    z.setPopupContent(tekstas);
+  }
+  zem.sluoksniai.forEach((l) => zem.m.removeLayer(l));
+  zem.sluoksniai = [];
+  const r = bus.rodomasRegionas || bus.regionas;
+  if (r && r.vieta) {
+    zem.sluoksniai.push(L.circle([r.vieta.lat, r.vieta.lon], { radius: 25000, color: spalva("ataka"), dashArray: "6 5", fillOpacity: 0.08 })
+      .bindTooltip(`Tikėtina šaltinio vieta${r.vieta.iki_Karaliauciaus_km != null ? ` (~${r.vieta.iki_Karaliauciaus_km} km nuo Karaliaučiaus)` : ""}`).addTo(zem.m));
+  }
+  if (r && r.taskas) {
+    const sp = spalva("klastojimas");
+    zem.sluoksniai.push(L.circleMarker([r.taskas.lat, r.taskas.lon], { radius: 7, color: sp, fillColor: sp, fillOpacity: 1 })
+      .bindTooltip("Taškas, į kurį klastotojas tempia padėtis").addTo(zem.m));
+    for (const k of r.stotys || []) {
+      const s = bus.stotys[k];
+      if (s && s.platuma != null) zem.sluoksniai.push(L.polyline([[s.platuma, s.ilguma], [r.taskas.lat, r.taskas.lon]], { color: sp, weight: 2, dashArray: "4 4" }).addTo(zem.m));
+    }
+  }
+}
+
+// ------------------------------------------------------------------ duomenų apdorojimas
+function apdoroti(ip) {
+  bus.irasai.push(ip);
+  const k = ip.stotis;
+  if (k && k !== "REGIONAS" && k !== "TINKLAS") {
+    if (!bus.stotys[k]) bus.stotys[k] = { kodas: k, platuma: ip.platuma, ilguma: ip.ilguma, telefonas: (ip.intervalas_s || 30) < 10 };
+    else if (bus.stotys[k].platuma == null && ip.platuma != null) { bus.stotys[k].platuma = ip.platuma; bus.stotys[k].ilguma = ip.ilguma; }
+    bus.busena[k] = ip;
+  }
+  if (ip.tipas === "regioninis_trukdymas")
+    bus.regionas = { tipas: ip.tipas, vieta: typeof ip.saltinio_vieta === "object" ? ip.saltinio_vieta : null, stotys: ip.stotys, ip };
+  else if (ip.tipas === "regioninis_klastojimas")
+    bus.regionas = { tipas: ip.tipas, taskas: ip.melagingos_padeties_taskas, stotys: ip.stotys, ip };
+  else if (ip.tipas === "regioninė_ataka_baigėsi") bus.regionas = null;
+  if (ip.tipas === "kosminiai_orai" || ip.tipas === "platus_naturalus_trikdis") bus.orai = ip;
+}
+function atitinka(ip) {
+  if (bus.stotisFiltras && ip.stotis !== bus.stotisFiltras && !(ip.stotys || []).includes(bus.stotisFiltras)) return false;
+  if (ip.tipas === "atsistatė" || ip.tipas === "regioninė_ataka_baigėsi") return bus.atstatymai && bus.filtras === "visi";
+  return bus.filtras === "visi" || ip.lygis >= 10;
+}
+
+// ------------------------------------------------------------------ piešimas
+function piestiRodiklius() {
+  $("r-stotys").textContent = Object.keys(bus.busena).length;
+  $("r-aliarmai").textContent = bus.irasai.filter((i) => i.lygis >= 10).length;
+  $("r-gamta").textContent = bus.irasai.filter((i) => i.lygis < 10 && i.tipas !== "atsistatė" && i.tipas !== "regioninė_ataka_baigėsi").length;
+  $("r-viso").textContent = bus.irasai.length;
+  const reg = $("juostele-regionas"), orai = $("juostele-orai");
+  if (bus.regionas) {
+    reg.innerHTML = `<b>${esc(PAVADINIMAI[bus.regionas.tipas])}</b> – ${esc(bus.regionas.ip.aprasymas)}`;
+    reg.classList.add("rodoma");
+  } else reg.classList.remove("rodoma");
+  if (bus.orai) {
+    orai.innerHTML = `Paskutinis platus įspėjimas: <b>${esc(PAVADINIMAI[bus.orai.tipas])}</b> (${esc(laikas(bus.orai).val)} UTC) – ${esc(bus.orai.aprasymas)}`;
+    orai.classList.add("rodoma");
+  } else orai.classList.remove("rodoma");
+}
+function piestiSarasa() {
+  const ul = $("ivykiai");
+  const rodomi = bus.irasai.map((ip, i) => [ip, i]).filter(([ip]) => atitinka(ip)).reverse().slice(0, 400);
+  $("f-stotis").innerHTML = bus.stotisFiltras ? `Stotis: <b>${esc(bus.stotisFiltras)}</b> <a href="#" id="f-valyti">rodyti visas</a>` : "";
+  const valyti = $("f-valyti");
+  if (valyti) valyti.onclick = (e) => { e.preventDefault(); bus.stotisFiltras = null; piestiSarasa(); };
+  if (!rodomi.length) {
+    ul.innerHTML = `<li class="tuscia">${bus.irasai.length ? "Pagal pasirinktą filtrą įvykių nėra." + (bus.filtras === "aliarmai" ? " Natūralius įvykius rodo „Visi įvykiai“." : "") : "Laukiama Sargo įspėjimų… Paleiskite <code>python demo.py</code> arba <code>python sargas.py</code>."}</li>`;
+    return;
+  }
+  ul.innerHTML = rodomi.map(([ip, i]) => {
+    const kat = kategorija(ip), t = laikas(ip);
+    const balas = ip.lygis >= 10 && ip.pasitikejimas ? `<span class="balas">${esc(ip.pasitikejimas)}/100</span>` : "";
+    return `<li data-i="${i}" class="${bus.pasirinktas === i ? "pasirinktas" : ""}">
+      <span class="zyme" style="background:${spalva(kat)}"></span>
+      <span class="pav">${esc(ip.stotis)} · ${esc(PAVADINIMAI[ip.tipas] || ip.tipas)}${balas}</span>
+      <span class="laikas">${esc(t.val)}<br>${esc(t.data)}</span>
+      <span class="apr">${esc(ip.aprasymas)}</span></li>`;
+  }).join("");
+  ul.querySelectorAll("li[data-i]").forEach((li) => li.addEventListener("click", () => pasirinkti(+li.dataset.i)));
+}
+
+function stulpeliai(vertes, pavadinimai) {   // horizontalūs stulpeliai: pokytis dB nuo stoties bazės
+  const eil = pavadinimai.filter(([k]) => vertes[k] != null);
+  if (!eil.length) return '<p class="tuscia" style="padding:8px">Duomenų nėra</p>';
+  const W = 300, eilH = 24, H = eil.length * eilH + 22, x0 = 92, min = -12, max = 6;
+  const X = (v) => x0 + (Math.max(min, Math.min(max, v)) - min) / (max - min) * (W - x0 - 8);
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img">`;
+  eil.forEach(([k, pav, mhz], n) => {
+    const v = vertes[k], y = n * eilH + 4, kl = v <= -3 ? "stulp-ataka" : v <= -1.5 ? "stulp-vidut" : "stulp-sveikas";
+    const a = X(Math.min(0, v)), b = X(Math.max(0, v));
+    s += `<text x="0" y="${y + 13}">${esc(pav)}${mhz ? " " + esc(mhz) : ""}</text>
+          <rect class="${kl}" x="${a}" y="${y + 3}" width="${Math.max(2, b - a)}" height="13" rx="2"/>
+          <text x="${v < 0 ? a - 4 : b + 4}" y="${y + 13}" text-anchor="${v < 0 ? "end" : "start"}">${esc(fmtDb(v))}</text>`;
+  });
+  s += `<line class="nulis" x1="${X(0)}" x2="${X(0)}" y1="0" y2="${H - 18}"/>
+        <line class="riba" x1="${X(-3)}" x2="${X(-3)}" y1="0" y2="${H - 18}"/>
+        <text x="${X(-3)}" y="${H - 4}" text-anchor="middle">−3 dB riba</text></svg>`;
+  return s;
+}
+function agcJuostos(agc) {                    // "G1": -6, "E5": -7 -> juosta: mediana
+  if (!agc) return null;
+  const g = {};
+  for (const [k, v] of Object.entries(agc)) (g[k.slice(-1)] = g[k.slice(-1)] || []).push(v);
+  const r = {};
+  for (const [j, v] of Object.entries(g)) { v.sort((a, b) => a - b); r[j] = v[Math.floor(v.length / 2)]; }
+  return r;
+}
+
+function pasirinkti(i) {
+  bus.pasirinktas = i;
+  const ip = bus.irasai[i], kat = kategorija(ip), t = laikas(ip);
+  piestiSarasa();
+  const atakos = ip.lygis >= 10;
+  const taisykles = (ip.taisykles || []).map((r) => {
+    const [txt, kryptis] = TAISYKLES[r] || [r, ""];
+    return `<li><code class="${kryptis}">${esc(r.replace("L1_sustiprejo", "L1↑"))}</code><span>${esc(txt)} <span class="${kryptis}">${kryptis === "uz" ? "· ataka" : kryptis === "pries" ? "· gamta" : ""}</span></span></li>`;
+  }).join("");
+  const p = ip.pedsakas || {};
+  const agc = agcJuostos(ip.agc_pokytis_db);
+  let html = `<div class="det-galva"><h3 style="color:${spalva(kat)}">${esc(PAVADINIMAI[ip.tipas] || ip.tipas)}</h3>
+      <span><b>${esc(ip.stotis)}</b></span><span class="kada">duomenų laikas ${esc(t.data)} ${esc(t.val)} UTC · Wazuh lygis ${esc(ip.lygis)}</span></div>
+    <p class="isvada">${esc(PAAISKINIMAI[ip.tipas] || PAAISKINIMAI[ip.priezastis] || "")}</p>
+    <div class="det-tinklelis">`;
+  html += `<div class="blokas"><h4>Sprendimas</h4>
+      <div>${esc(ip.aprasymas)}</div>
+      ${ip.pasitikejimas != null && ip.stotis !== "REGIONAS" && (atakos || ip.pasitikejimas) ? `<div class="matuokle"><div style="width:${Math.min(100, ip.pasitikejimas || 0)}%;background:${spalva(kat)}"></div></div>
+      <div style="font-size:12px;color:var(--blankus)">Pasitikėjimas, kad tai ataka: <b>${esc(ip.pasitikejimas || 0)}/100</b> (aliarmas nuo 50)</div>` : ""}
+      ${ip.laikas_iki_gedimo_min != null ? `<div style="margin-top:6px;font-size:13px">Laikas iki tikslumo praradimo: <b>${esc(ip.laikas_iki_gedimo_min)} min</b>${ip.generatorius ? ` (generatorius ${esc(ip.generatorius)})` : ""}</div>` : ""}
+    </div>`;
+  if (ip.taisykles && ip.taisykles.length) html += `<div class="blokas"><h4>Suveikusios taisyklės</h4><ul class="taisykles">${taisykles}</ul></div>`;
+  if (ip.juostu_pokytis_db) html += `<div class="blokas"><h4>Signalo pokytis pagal juostą</h4>${stulpeliai(ip.juostu_pokytis_db, JUOSTOS)}
+      ${p.paveikti_mhz && p.paveikti_mhz.length ? `<div style="font-size:12px;color:var(--blankus)">Paveikta: ${esc(p.paveikti_mhz.join(", "))} MHz${p.nepaveikti_mhz && p.nepaveikti_mhz.length ? ` · sveika: ${esc(p.nepaveikti_mhz.join(", "))} MHz` : ""}</div>` : ""}</div>`;
+  if (ip.sistemu_l1_pokytis_db) html += `<div class="blokas"><h4>L1 sritis pagal sistemą</h4>${stulpeliai(ip.sistemu_l1_pokytis_db, SISTEMOS)}
+      <div style="font-size:12px;color:var(--blankus)">Kelios sistemos skirtingais dažniais (1561, 1575, 1602 MHz) krito kartu – plačiajuostis trukdis.</div></div>`;
+  if (agc) html += `<div class="blokas"><h4>Telefono AGC pagal juostą</h4>${stulpeliai(agc, JUOSTOS)}
+      <div style="font-size:12px;color:var(--blankus)">AGC krenta, kai į juostą patenka papildoma radijo energija.</div></div>`;
+  if (ip.saltinio_vieta || ip.melagingos_padeties_taskas || ip.stotys) html += `<div class="blokas"><h4>Kelios stotys</h4>
+      ${ip.stotys ? `<div>Stotys: <b>${esc(ip.stotys.join(", "))}</b></div>` : ""}
+      ${typeof ip.saltinio_vieta === "object" && ip.saltinio_vieta ? `<div>Tikėtina šaltinio vieta: ${esc(ip.saltinio_vieta.lat)}, ${esc(ip.saltinio_vieta.lon)} (~${esc(ip.saltinio_vieta.iki_Karaliauciaus_km)} km nuo Karaliaučiaus)</div>` : ip.saltinio_vieta ? `<div>${esc(ip.saltinio_vieta)}</div>` : ""}
+      ${ip.melagingos_padeties_taskas ? `<div>Klastotojo tempimo taškas: ${esc(ip.melagingos_padeties_taskas.lat)}, ${esc(ip.melagingos_padeties_taskas.lon)}</div>` : ""}
+      ${ip.kp != null ? `<div>Kp indeksas: <b>${esc(ip.kp)}</b></div>` : ""}</div>`;
+  html += `</div><details><summary>Visas įrašas (JSON, kaip gauna Wazuh)</summary><pre>${esc(JSON.stringify(ip, null, 2))}</pre></details>`;
+  $("detales").innerHTML = html;
+  bus.rodomasRegionas = ip.tipas === "regioninis_trukdymas"
+    ? { vieta: typeof ip.saltinio_vieta === "object" ? ip.saltinio_vieta : null, stotys: ip.stotys }
+    : ip.tipas === "regioninis_klastojimas" ? { taskas: ip.melagingos_padeties_taskas, stotys: ip.stotys } : null;
+  zemelapisAtnaujinti();
+  const s = bus.stotys[ip.stotis];
+  if (zem.leaflet && s && s.platuma != null) zem.m.panTo([s.platuma, s.ilguma]);
+}
+function pasirinktiStoti(k) {
+  bus.stotisFiltras = bus.stotisFiltras === k ? null : k;
+  if (bus.stotisFiltras) { bus.filtras = "visi"; nustatytiMygtukus(); }
+  piestiSarasa();
+}
+function nustatytiMygtukus() {
+  $("f-aliarmai").classList.toggle("aktyvi", bus.filtras === "aliarmai");
+  $("f-visi").classList.toggle("aktyvi", bus.filtras === "visi");
+  $("f-atstatymai").classList.toggle("aktyvi", bus.atstatymai);
+}
+
+// ------------------------------------------------------------------ gyvas atnaujinimas
+async function gauti() {
+  const r = $("rysys");
+  try {
+    const ats = await fetch(`/api/ispejimai?nuo=${bus.kitas}`, { cache: "no-store" });
+    const d = await ats.json();
+    if (d.is_naujo) {                       // demo.py pradėjo iš naujo – išvalome
+      bus.irasai = []; bus.busena = {}; bus.regionas = null; bus.rodomasRegionas = null; bus.orai = null; bus.pasirinktas = null;
+      for (const k of Object.keys(bus.stotys)) if (bus.stotys[k].telefonas) {
+        delete bus.stotys[k];
+        if (zem.zymes[k]) { zem.m.removeLayer(zem.zymes[k]); delete zem.zymes[k]; }
+      }
+      $("detales").innerHTML = "";
+    }
+    bus.kitas = d.kitas;
+    d.irasai.forEach(apdoroti);
+    if (d.irasai.length || d.is_naujo) { piestiRodiklius(); piestiSarasa(); zemelapisAtnaujinti();
+      const h = /^#i=(\d+)$/.exec(location.hash);
+      if (bus.pasirinktas == null && h && bus.irasai[+h[1]]) { bus.filtras = "visi"; nustatytiMygtukus(); pasirinkti(+h[1]); }
+      if (bus.pasirinktas == null) { const pask = [...bus.irasai.keys()].reverse().find((i) => bus.irasai[i].lygis >= 10); if (pask != null) pasirinkti(pask); } }
+    r.className = "rysys gyvas";
+    r.querySelector("span").textContent = `gyvai · ${new Date().toLocaleTimeString("lt-LT")}`;
+  } catch (e) {
+    r.className = "rysys klaida";
+    r.querySelector("span").textContent = "nėra ryšio su skydelio serveriu";
+  }
+  setTimeout(gauti, 1000);
+}
+
+// ------------------------------------------------------------------ katalogas
+const KATALOGO_STULPELIAI = {
+  pedsakai: [["stotis", "Stotis"], ["pradzia", "Pradžia (UTC)"], ["trukme_s", "Trukmė, s"], ["klase", "Klasė"],
+             ["tikimybe", "Tikimybė"], ["daznis", "Paveikta, MHz"], ["L1_sritis_db", "L1, dB"], ["kodel", "Kodėl"]],
+  taisykles: [["stotis", "Stotis"], ["pradzia", "Pradžia (UTC)"], ["trukme_s", "Trukmė, s"], ["priezastis", "Priežastis"],
+              ["lygis", "Lygis"], ["pasitikejimas", "Balas"], ["taisykles", "Taisyklės"], ["sistemu_l1_pokytis_db", "L1 pagal sistemas"]]
+};
+KATALOGO_STULPELIAI.telefonai = KATALOGO_STULPELIAI.taisykles;
+function katalogoKat(e) {
+  if (e.lygis) return +e.lygis >= 10 ? "ataka" : "gamta";
+  return /trukdytuvas|trukdys|klastojimas|radaras|aviacija|siųstuvas/i.test(e.klase || "") ? "ataka" : "gamta";
+}
+function piestiKataloga() {
+  const eil = (bus.katalogas || {})[bus.katalogoTipas];
+  const lent = $("lentele"), suv = $("suvestine");
+  document.querySelectorAll("[data-katalogas]").forEach((b) => b.classList.toggle("aktyvi", b.dataset.katalogas === bus.katalogoTipas));
+  if (!eil) {
+    suv.innerHTML = "";
+    lent.innerHTML = `<tr><td class="tuscia">Failo nėra. ${bus.katalogoTipas === "pedsakai" ? "Paleiskite <code>python pedsakas.py duomenys/*.crx.gz</code>." : "Paleiskite <code>python analize/stociu_taisykles.py duomenys/*MO.crx.gz</code>" + (bus.katalogoTipas === "telefonai" ? " su <code>duomenys/*.txt --isvestis analize/taisykles_telefonai.csv</code>." : ".")}</td></tr>`;
+    return;
+  }
+  const q = $("paieska").value.trim().toLowerCase();
+  const rodomos = eil.filter((e) => !q || Object.values(e).join(" ").toLowerCase().includes(q));
+  const pagalKlase = {};
+  rodomos.forEach((e) => { const k = e.klase || e.priezastis || "?"; pagalKlase[k] = (pagalKlase[k] || 0) + 1; });
+  suv.innerHTML = `<span><b>${rodomos.length}</b> įvykiai</span>` + Object.entries(pagalKlase).sort((a, b) => b[1] - a[1])
+    .map(([k, n]) => `<span>${esc(k.length > 60 ? k.slice(0, 58) + "…" : k)}: <b>${n}</b></span>`).join("");
+  const st = KATALOGO_STULPELIAI[bus.katalogoTipas];
+  lent.innerHTML = `<thead><tr>${st.map(([, p]) => `<th>${esc(p)}</th>`).join("")}</tr></thead><tbody>` +
+    rodomos.map((e) => `<tr class="${katalogoKat(e)}">${st.map(([k]) => {
+      let v = k === "daznis" ? (e.nuo_mhz ? `${e.nuo_mhz}–${e.iki_mhz}` : "") : e[k];
+      if (k === "pradzia" && v) v = v.replace("T", " ").replace("Z", "");
+      return `<td class="${k === "kodel" ? "kodel" : ""}">${esc(v)}</td>`;
+    }).join("")}</tr>`).join("") + "</tbody>";
+}
+async function gautiKataloga() {
+  try { bus.katalogas = await (await fetch("/api/katalogas", { cache: "no-store" })).json(); }
+  catch (e) { bus.katalogas = {}; }
+  piestiKataloga();
+}
+
+// ------------------------------------------------------------------ paleidimas
+document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("aktyvi", x === b));
+  $("sk-gyvai").hidden = b.dataset.skiltis !== "gyvai";
+  $("sk-katalogas").hidden = b.dataset.skiltis !== "katalogas";
+  if (b.dataset.skiltis === "katalogas") gautiKataloga();
+  else if (zem.leaflet) setTimeout(() => zem.m.invalidateSize(), 0);
+}));
+$("f-aliarmai").onclick = () => { bus.filtras = "aliarmai"; nustatytiMygtukus(); piestiSarasa(); };
+$("f-visi").onclick = () => { bus.filtras = "visi"; nustatytiMygtukus(); piestiSarasa(); };
+$("f-atstatymai").onclick = () => { bus.atstatymai = !bus.atstatymai; if (bus.atstatymai) bus.filtras = "visi"; nustatytiMygtukus(); piestiSarasa(); };
+document.querySelectorAll("[data-katalogas]").forEach((b) => b.addEventListener("click", () => { bus.katalogoTipas = b.dataset.katalogas; piestiKataloga(); }));
+$("paieska").addEventListener("input", piestiKataloga);
+window.addEventListener("resize", () => { if (!zem.leaflet) svgPiesti(); });
+
+(async function () {
+  zemelapisInit();
+  try {
+    const d = await (await fetch("/api/stotys")).json();
+    bus.karaliaucius = d.karaliaucius;
+    d.stotys.forEach((s) => { bus.stotys[s.kodas] = s; });
+  } catch (e) { /* stočių sąrašas nebūtinas – stotys atsiras iš įspėjimų */ }
+  zemelapisAtnaujinti();
+  gauti();
+})();
+</script>
+</body>
+</html>
