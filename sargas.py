@@ -1,0 +1,284 @@
+"""GNSS Sargas: priima stočių / bokštų duomenis, aptinka atakas, atskiria jas nuo gamtos,
+sieja kelių stočių įvykius ir rašo įspėjimus Wazuh SIEM sistemai (ispejimai.jsonl).
+
+Paleidimas:
+    python sargas.py                          # klausosi 127.0.0.1:7000
+    python sargas.py --kp-failas konfig/kp.json
+    python sargas.py --kp-noaa                # tikras NOAA geomagnetinis indeksas (reikia interneto)
+
+Kiekviena gauta eilutė turi galiojantį HMAC parašą, kitaip ji atmetama ir apie tai
+pranešama kaip apie saugumo įvykį (kažkas bando siųsti netikrus duomenis).
+"""
+import argparse
+import asyncio
+import json
+import math
+import os
+import time
+import urllib.request
+from datetime import datetime, timezone
+
+from aptikimas import Stotis
+from bendra import KARALIAUCIUS, atstumas_km, patikrinti, skaityti_stotis
+from dangaus_kauke import skaityti_kaukes
+from pedsakas import greitas_pedsakas
+
+# Kiek laiko bokštas išlaiko ±1,5 mikrosekundės tikslumą be palydovų (supaprastintas modelis:
+# laiko klaida auga tiesiškai pagal generatoriaus dažnio nuokrypį).
+GENERATORIAI = {"TCXO": 1e-9, "OCXO": 1e-10, "RUBIDIS": 1e-11}
+TIKSLUMO_RIBA_S = 1.5e-6
+
+SPALVOS = {3: "\033[90m", 5: "\033[36m", 10: "\033[33m", 12: "\033[31m", 13: "\033[1;31m"}
+
+
+def laikas_iki_gedimo_min(generatorius):
+    return round(TIKSLUMO_RIBA_S / GENERATORIAI.get(generatorius, 1e-10) / 60, 1)
+
+
+class KpSaltinis:
+    """Geomagnetinis Kp indeksas (0–9). Kp >= 5 reiškia geomagnetinę audrą."""
+
+    def __init__(self, failas=None, noaa=False):
+        self.failas, self.noaa = failas, noaa
+        self._reiksme, self._kada = None, 0
+
+    def gauti(self):
+        if self.failas and os.path.exists(self.failas):
+            try:
+                return float(json.load(open(self.failas))["kp"])
+            except (ValueError, KeyError, OSError):
+                return None
+        if self.noaa and time.time() - self._kada > 600:
+            self._kada = time.time()
+            try:
+                url = "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json"
+                d = json.load(urllib.request.urlopen(url, timeout=5))
+                pask = d[-1]
+                self._reiksme = float(pask["Kp"] if isinstance(pask, dict) else pask[1])
+            except Exception:                       # formatas gali keistis – tada tiesiog nežinome
+                self._reiksme = None
+        return self._reiksme
+
+
+def rasti_saltini(matavimai):
+    """Trukdytuvo vietos įvertinimas.
+
+    matavimai: [(lat, lon, kritimas_db), ...] – ir paveiktos, ir nepaveiktos stotys (kritimas 0).
+    Modelis: kritimas = P - 20*log10(atstumas_km). Ieškome taško tinklelyje (0,05° žingsniu),
+    kuris geriausiai paaiškina, kur kiek krito. Nepaveiktos stotys irgi padeda: šaltinis negali
+    būti arti jų.
+    """
+    geriausias = None
+    for i in range(101):
+        lat = 53.0 + i * 0.05
+        for j in range(261):
+            lon = 15.0 + j * 0.05
+            atst = [max(atstumas_km(lat, lon, a, b), 1.0) for a, b, _ in matavimai]
+            paveikti = [(20 * math.log10(d), k) for d, (_, _, k) in zip(atst, matavimai) if k > 0]
+            if not paveikti:
+                return None
+            p = sum(l + k for l, k in paveikti) / len(paveikti)
+            klaida = sum((max(p - 20 * math.log10(d), 0) - k) ** 2 for d, (_, _, k) in zip(atst, matavimai))
+            if geriausias is None or klaida < geriausias[0]:
+                geriausias = (klaida, lat, lon)
+    return {"lat": round(geriausias[1], 3), "lon": round(geriausias[2], 3)}
+
+
+def rasti_tempimo_taska(stotys):
+    """Į kurį tašką klastotojas "tempia" padėtis.
+
+    stotys: [(tikra_lat, tikra_lon, {"lat", "lon"} melaginga padėtis), ...]
+    Kiekvienos stoties melaginga padėtis juda tiese nuo tikros vietos link tikslo.
+    Ieškome taško, kuris yra arčiausiai visų tų tiesių (mažiausių kvadratų sankirta).
+    Reikia bent 2 stočių, kurios jau pajudėjo.
+    """
+    lat0 = sum(s[0] for s in stotys) / len(stotys) if stotys else 0
+    kx = 111.32 * math.cos(math.radians(lat0))       # km viename ilgumos laipsnyje
+    a11 = a12 = a22 = b1 = b2 = 0.0
+    tiesiu = 0
+    for lat, lon, p in stotys:
+        x0, y0 = lon * kx, lat * 111.32
+        dx, dy = p["lon"] * kx - x0, p["lat"] * 111.32 - y0
+        ilgis = math.hypot(dx, dy)
+        if ilgis < 0.03:                              # dar nepajudėjo (< 30 m)
+            continue
+        nx, ny = -dy / ilgis, dx / ilgis              # statmuo tiesei
+        a11 += nx * nx; a12 += nx * ny; a22 += ny * ny
+        c = nx * x0 + ny * y0
+        b1 += nx * c; b2 += ny * c
+        tiesiu += 1
+    det = a11 * a22 - a12 * a12
+    if tiesiu < 2 or abs(det) < 1e-9:
+        return None
+    x = (b1 * a22 - b2 * a12) / det
+    y = (a11 * b2 - a12 * b1) / det
+    return {"lat": round(y / 111.32, 3), "lon": round(x / kx, 3)}
+
+
+class Sargas:
+    def __init__(self, isvestis, kp):
+        self.konfig = skaityti_stotis()
+        self.kaukes = skaityti_kaukes()
+        self.stotys = {}                   # kodas -> Stotis
+        self.paskutiniai = {}              # kodas -> (gavimo laikas, rezultatas, padetis)
+        self.regionas = frozenset()
+        self.kosminiai_orai = False
+        self.isvestis = isvestis
+        self.kp = kp
+        self.atmesta = 0
+
+    # ------------------------------------------------------------ įspėjimų rašymas
+
+    def ispeti(self, tipas, lygis, stotis, aprasymas, **papildoma):
+        irasas = {"saltinis": "gnss-sargas", "laikas": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                  "tipas": tipas, "lygis": lygis, "stotis": stotis, "aprasymas": aprasymas, **papildoma}
+        with open(self.isvestis, "a", encoding="utf-8") as f:
+            f.write(json.dumps(irasas, ensure_ascii=False) + "\n")
+        print(f"{SPALVOS.get(lygis, '')}[{lygis:>2}] {stotis:<9} {tipas:<26} {aprasymas}\033[0m", flush=True)
+
+    # ------------------------------------------------------------ vienos žinutės apdorojimas
+
+    def apdoroti(self, z):
+        kodas = z["bokstas"]
+        st = self.stotys.get(kodas)
+        if st is None:
+            k = self.konfig.get(kodas, {})
+            st = Stotis(kodas, k.get("platuma"), k.get("ilguma"), z.get("intervalas_s", 30.0), self.kaukes.get(kodas))
+            self.stotys[kodas] = st
+        r = st.analizuoti(z)
+        self.paskutiniai[kodas] = (time.time(), r, z.get("padetis"))
+        iv = st.patvirtinti(r)
+        if iv:
+            self._stoties_ispejimas(st, r, iv)
+        self._koreliacija()
+
+    def _stoties_ispejimas(self, st, r, iv):
+        p, rod = iv["nauja"], r["rodikliai"]
+        bendra = {"duomenu_laikas": r["duomenu_laikas"], "epocha": r.get("epocha"), "taisykles": r["taisykles"],
+                  "juostu_pokytis_db": rod.get("juostu_pokytis_db"), "priezastis": p,
+                  "pedsakas": greitas_pedsakas(rod.get("juostu_pokytis_db") or {})}
+        if p == "normalu":
+            self.ispeti("atsistatė", 3, st.kodas, f"signalai normalūs (buvo: {iv['ankstesne']})", **bendra)
+            return
+        gen = self.konfig.get(st.kodas, {}).get("generatorius", "OCXO")
+        if p == "klastojimas":
+            self.ispeti("klastojimas", 13, st.kodas,
+                        "KLASTOJIMAS: požymiai, kurių gamta sukelti negali (" + ", ".join(r["taisykles"]) + "). "
+                        "Laikas jau gali būti klaidingas – atjungti palydovinį laiko įėjimą.",
+                        laikas_iki_gedimo_min=0, poslinkis_m=rod.get("poslinkis_m"),
+                        laikrodzio_nuokrypis_ns=rod.get("laikrodzio_nuokrypis_ns"), **bendra)
+        elif p == "trukdymas":
+            iki = laikas_iki_gedimo_min(gen)
+            self.ispeti("trukdymas", 10, st.kodas,
+                        f"TRUKDYMAS: L1 nukentėjo kitaip nei kitos juostos ({', '.join(r['taisykles'])}). "
+                        f"Generatorius {gen}: tikslumas išliks ~{iki} min.",
+                        laikas_iki_gedimo_min=iki, generatorius=gen, **bendra)
+        else:
+            self.ispeti(p, 3, st.kodas, "natūralus trikdis, aliarmas nekeliamas (" + ", ".join(r["taisykles"]) + ")",
+                        **bendra)
+
+    # ------------------------------------------------------------ kelių stočių koreliacija
+
+    def _koreliacija(self):
+        dabar = time.time()
+        aktyvios = {k: v for k, v in self.paskutiniai.items() if dabar - v[0] < 10}
+        if len(aktyvios) < 3:
+            return
+        atakuojamos = {k for k in aktyvios if self.stotys[k].busena in ("trukdymas", "klastojimas")}
+        dl = max(v[1]["duomenu_laikas"] for v in aktyvios.values())
+        ep = max((v[1].get("epocha") or 0) for v in aktyvios.values())
+
+        # Regioninė ataka: bent 2 stotys vienu metu
+        if len(atakuojamos) >= 2 and not atakuojamos <= self.regionas:
+            self.regionas = frozenset(atakuojamos)
+            klast = [k for k in atakuojamos if self.stotys[k].busena == "klastojimas"]
+            if klast:
+                taskas = rasti_tempimo_taska([(self.stotys[k].lat, self.stotys[k].lon, aktyvios[k][2])
+                                              for k in klast if aktyvios[k][2] and self.stotys[k].lat is not None])
+                if taskas:
+                    taskas["iki_Karaliauciaus_km"] = round(atstumas_km(taskas["lat"], taskas["lon"], *KARALIAUCIUS))
+                self.ispeti("regioninis_klastojimas", 13, "REGIONAS",
+                            f"KLASTOJIMAS {len(klast)} stotyse vienu metu: {', '.join(sorted(klast))}. "
+                            f"Melagingos padėtys tempiamos į tašką {taskas}.",
+                            stotys=sorted(atakuojamos), melagingos_padeties_taskas=taskas, duomenu_laikas=dl, epocha=ep)
+            else:
+                matavimai = []
+                for k, (_, r, _) in aktyvios.items():
+                    c = self.konfig.get(k)
+                    if not c:
+                        continue
+                    l1 = r["rodikliai"].get("juostu_pokytis_db", {}).get("1", 0)
+                    matavimai.append((c["platuma"], c["ilguma"], max(-l1, 0) if k in atakuojamos else 0))
+                # Vietai nustatyti reikia bent 3 paveiktų stočių (su 2 sprendinys neapibrėžtas)
+                vieta = rasti_saltini(matavimai) if sum(1 for m in matavimai if m[2] > 0) >= 3 else None
+                if vieta:
+                    vieta["iki_Karaliauciaus_km"] = round(atstumas_km(vieta["lat"], vieta["lon"], *KARALIAUCIUS))
+                else:
+                    vieta = "per mažai paveiktų stočių vietai nustatyti (reikia ≥ 3)"
+                self.ispeti("regioninis_trukdymas", 12, "REGIONAS",
+                            f"TRUKDYMAS {len(atakuojamos)} stotyse: {', '.join(sorted(atakuojamos))}. "
+                            f"Tikėtina šaltinio vieta: {vieta}.",
+                            stotys=sorted(atakuojamos), saltinio_vieta=vieta, duomenu_laikas=dl, epocha=ep)
+        elif len(atakuojamos) < 2 and self.regionas:
+            self.ispeti("regioninė_ataka_baigėsi", 3, "REGIONAS", "regioninė ataka nebestebima", duomenu_laikas=dl, epocha=ep)
+            self.regionas = frozenset()
+
+        # Kosminiai orai: dauguma stočių vienu metu, visos juostos, be L1 išskirtinumo
+        nat = {k for k in aktyvios if self.stotys[k].busena in ("sniegas_ar_apledejimas", "irangos_gedimas")}
+        if len(nat) >= 0.6 * len(aktyvios) and not self.kosminiai_orai:
+            self.kosminiai_orai = True
+            kp = self.kp.gauti()
+            if kp is not None and kp >= 5:
+                self.ispeti("kosminiai_orai", 5, "REGIONAS",
+                            f"Geomagnetinė audra (Kp={kp:g}): {len(nat)} iš {len(aktyvios)} stočių, visos juostos. "
+                            "Tai ne ataka.", stotys=sorted(nat), kp=kp, duomenu_laikas=dl, epocha=ep)
+            else:
+                self.ispeti("platus_naturalus_trikdis", 5, "REGIONAS",
+                            f"{len(nat)} iš {len(aktyvios)} stočių visose juostose (Kp={kp}). Ne L1 ataka, "
+                            "bet verta patikrinti.", stotys=sorted(nat), kp=kp, duomenu_laikas=dl, epocha=ep)
+        elif len(nat) < 0.3 * len(aktyvios):
+            self.kosminiai_orai = False
+
+    # ------------------------------------------------------------ tinklas
+
+    async def klientas(self, skaitytuvas, rasytojas):
+        adresas = rasytojas.get_extra_info("peername")
+        while True:
+            eilute = await skaitytuvas.readline()
+            if not eilute:
+                break
+            z = patikrinti(eilute.decode(errors="replace"))
+            if z is None:
+                self.atmesta += 1
+                if self.atmesta in (1, 10, 100):
+                    self.ispeti("netikras_pranesimas", 12, "TINKLAS",
+                                f"Atmesta pranešimų su netinkamu parašu: {self.atmesta} (iš {adresas[0]})",
+                                siuntejas=adresas[0])
+                continue
+            try:
+                self.apdoroti(z)
+            except (KeyError, TypeError, ValueError) as klaida:
+                print("Klaidingas pranešimas:", klaida)
+        rasytojas.close()
+
+
+async def main():
+    a = argparse.ArgumentParser(description="GNSS Sargas")
+    a.add_argument("--adresas", default="127.0.0.1")
+    a.add_argument("--prievadas", type=int, default=7000)
+    a.add_argument("--isvestis", default="ispejimai.jsonl")
+    a.add_argument("--kp-failas", default=None)
+    a.add_argument("--kp-noaa", action="store_true")
+    arg = a.parse_args()
+    sargas = Sargas(arg.isvestis, KpSaltinis(arg.kp_failas, arg.kp_noaa))
+    serveris = await asyncio.start_server(sargas.klientas, arg.adresas, arg.prievadas)
+    print(f"GNSS Sargas klausosi {arg.adresas}:{arg.prievadas}, įspėjimai -> {arg.isvestis}", flush=True)
+    async with serveris:
+        await serveris.serve_forever()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass

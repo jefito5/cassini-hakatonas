@@ -1,0 +1,58 @@
+<!--
+  GNSS Sargo taisyklės Wazuh valdytojui.
+  Įkelti: Wazuh skydelis -> Server management -> Rules -> Custom rules -> local_rules.xml
+  (arba /var/ossec/etc/rules/local_rules.xml konteineryje) ir perkrauti valdytoją.
+
+  Sargas rašo vieną JSON objektą eilutėje į ispejimai.jsonl. Wazuh agentas tą failą skaito
+  (žr. wazuh/agento_konfiguracija.xml), JSON dekoderis ištraukia laukus, o šios taisyklės
+  pagal lauką "tipas" suteikia lygį.
+-->
+<group name="gnss_sargas,">
+
+  <!-- Bazinė: bet koks Sargo įrašas (natūralūs trikdžiai, atsistatymai) – tik žurnalui -->
+  <rule id="100100" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="saltinis">^gnss-sargas$</field>
+    <description>GNSS Sargas: $(tipas) – $(stotis)</description>
+  </rule>
+
+  <!-- Kosminiai orai / platus natūralus trikdis: informacija, ne ataka -->
+  <rule id="100101" level="5">
+    <if_sid>100100</if_sid>
+    <field name="tipas" type="pcre2">^(kosminiai_orai|platus_naturalus_trikdis)$</field>
+    <description>GNSS Sargas: platus natūralus trikdis (kosminiai orai) – ne ataka</description>
+  </rule>
+
+  <!-- Trukdymas vienoje stotyje -->
+  <rule id="100102" level="10">
+    <if_sid>100100</if_sid>
+    <field name="tipas">^trukdymas$</field>
+    <description>GNSS Sargas: TRUKDYMAS stotyje $(stotis), tikslumas išliks ~$(laikas_iki_gedimo_min) min</description>
+    <group>gnss_trukdymas,</group>
+  </rule>
+
+  <!-- Regioninis trukdymas: kelios stotys, su šaltinio vieta -->
+  <rule id="100103" level="12">
+    <if_sid>100100</if_sid>
+    <field name="tipas">^regioninis_trukdymas$</field>
+    <description>GNSS Sargas: REGIONINIS TRUKDYMAS – $(aprasymas)</description>
+    <group>gnss_trukdymas,</group>
+  </rule>
+
+  <!-- Klastojimas (vienoje stotyje arba regione): kritinis -->
+  <rule id="100104" level="13">
+    <if_sid>100100</if_sid>
+    <field name="tipas" type="pcre2">^(klastojimas|regioninis_klastojimas)$</field>
+    <description>GNSS Sargas: KLASTOJIMAS – $(stotis): $(aprasymas)</description>
+    <group>gnss_klastojimas,</group>
+  </rule>
+
+  <!-- Kažkas siunčia Sargui pranešimus be galiojančio parašo -->
+  <rule id="100105" level="12">
+    <if_sid>100100</if_sid>
+    <field name="tipas">^netikras_pranesimas$</field>
+    <description>GNSS Sargas: atmesti pranešimai su netinkamu parašu iš $(siuntejas)</description>
+    <group>gnss_vientisumas,</group>
+  </rule>
+
+</group>

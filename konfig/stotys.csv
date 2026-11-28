@@ -1,0 +1,8 @@
+kodas,pilnas_kodas,salis,tinklas,imtuvas,platuma,ilguma,aukstis_m,atstumas_iki_Karaliauciaus_km,kryptis_nuo_Karaliauciaus,grupe,galileo,L5_E5a,bazine_E1_E5a_dB,bazine_E1_E5a_std_dB,bazine_L1_dBHz
+LAMA,LAMA00POL,POL,EUREF,LEICA GR50,53.8924,20.66994,187.0,92,pietūs,arti,True,True,-1.74,0.53,48.1
+SWKI,SWKI00POL,POL,ASG-EUPOS,TRIMBLE ALLOY,54.09861,22.92822,215.9,174,pietryčiai,arti,True,True,-1.53,0.45,41.6
+VAIN,VAIN00LVA,LVA,LatPos,LEICA GR30,56.41803,21.83671,184.2,209,šiaurė,arti,True,True,-2.21,0.48,45.3
+REDZ,REDZ00POL,POL,ASG-EUPOS,TRIMBLE ALLOY,54.47238,17.11752,108.3,216,vakarai,arti,True,True,-0.57,0.39,42.0
+VLNS,VLNS00LTU,LTU,LitPOS,LEICA GRX1200+GNSS,54.65314,25.29866,240.9,312,rytai (toli),kontroline,False,False,,,46.2
+RIGA,RIGA00LVA,LVA,EUREF,LEICA GR50,56.94862,24.05877,34.7,336,šiaurė (toli),kontroline,True,True,1.85,0.48,48.4
+DLKS,DLKS00LVA,LVA,LatPos,LEICA GR30,55.86995,26.6175,122.7,411,šiaurės rytai (toli),kontroline,True,True,-1.96,0.57,46.4

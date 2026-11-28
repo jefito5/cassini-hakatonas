@@ -1,0 +1,377 @@
+"""Trukdžio pėdsakas ("track mark"): KAS, KUR, KADA ir KOKIU DAŽNIU trukdė.
+
+Stotis vienu metu mato daug skirtingų dažnių:
+    1176 MHz L5/E5a/B2a, 1207 E5b/B2b, 1227 L2C, 1243–1249 GLONASS G2 (kiekvienas palydovas savo dažniu),
+    1268 B3, 1278 E6, 1561 B1I, 1575 L1/E1/B1C, 1598–1606 GLONASS G1 (kiekvienas palydovas savo dažniu).
+Kartu tai veikia kaip grubus spektro analizatorius: matome, kuriuos dažnius trukdis palietė, o kurių ne.
+
+Paleidimas (iš projekto aplanko):
+    python pedsakas.py duomenys/*.crx duomenys/*.crx.gz          # visi failai, visos dienos
+    python pedsakas.py duomenys/*2026328* --grafikas              # + pėdsakų grafikai
+
+Rezultatas:
+    analize/pedsaku_baze.csv   – visų įvykių katalogas (pėdsakų bazė)
+    analize/pedsakai.png       – svarbiausių įvykių dažnių profiliai (su --grafikas)
+"""
+import csv
+import os
+import re
+import sys
+from collections import defaultdict
+from datetime import datetime
+from statistics import mean, median
+
+from aptikimas import Stotis
+from skaitytuvai import _atidaryti_rinex, skaityti_rinex
+
+# ---------------------------------------------------------------- dažniai
+
+# (sistema, RINEX juostos skaičius) -> dažnis MHz. GLONASS (R) skaičiuojamas pagal kanalą.
+DAZNIAI = {
+    ("G", "1"): 1575.42, ("G", "2"): 1227.60, ("G", "5"): 1176.45,
+    ("E", "1"): 1575.42, ("E", "5"): 1176.45, ("E", "7"): 1207.14, ("E", "6"): 1278.75,
+    ("C", "2"): 1561.098, ("C", "1"): 1575.42, ("C", "5"): 1176.45, ("C", "7"): 1207.14, ("C", "6"): 1268.52,
+    ("J", "1"): 1575.42, ("J", "2"): 1227.60, ("J", "5"): 1176.45,
+}
+# Signalai, kurie sekami L1 pagalba (GPS P(Y) "semi-codeless"): jų kritimas – L1 trukdžio atspindys,
+# o ne tikras L2 trukdis, todėl spektrui jų nenaudojame.
+NETINKAMI_KODAI = ("S1W", "S2W", "S1P", "S2P", "S2D", "S1Y", "S2Y")
+
+# Dažnių sritys pėdsakui aprašyti
+SRITYS = [
+    ("L1 sritis", 1555, 1610, "B1I 1561, L1/E1 1575, GLONASS G1 1598–1606"),
+    ("L2/G2", 1220, 1255, "L2C 1227, GLONASS G2 1243–1249"),
+    ("E6/B3", 1260, 1285, "B3 1268, E6 1278"),
+    ("L5/E5", 1170, 1215, "L5/E5a 1176, E5b 1207"),
+]
+JUOSTOS_MHZ = {"1": "1561–1606", "2": "1227–1249", "6": "1268–1278", "7": "1207", "5": "1176"}
+
+KRITO_DB = -2.5          # dažnis laikomas paveiktu
+SVEIKAS_DB = -1.0        # dažnis laikomas nepaveiktu
+
+
+def skaityti_daznius(kelias):
+    """RINEX -> {laikas: {(sistema, nr, MHz): stiprumas}} kiekvienam signalui atskirai."""
+    eil = _atidaryti_rinex(kelias).splitlines()
+    tipai, glonass, i, cur = {}, {}, 0, None
+    while "END OF HEADER" not in eil[i]:
+        l, z = eil[i], eil[i][60:].strip()
+        if z == "SYS / # / OBS TYPES":
+            if l[0] != " ":
+                cur = l[0]
+                tipai[cur] = l[7:60].split()
+            else:
+                tipai[cur] += l[7:60].split()
+        elif z == "GLONASS SLOT / FRQ #":
+            p = l[4:60].split()
+            for s, k in zip(p[::2], p[1::2]):
+                glonass[int(s[1:])] = int(k)
+        i += 1
+    epochos, ep, praleisti = {}, None, 0
+    for l in eil[i + 1:]:
+        if praleisti:
+            praleisti -= 1
+            continue
+        if l.startswith(">"):
+            if l[31:32] not in ("0", "1", ""):
+                praleisti, ep = int(l[32:35] or 0), None
+                continue
+            d = l[2:29].split()
+            laikas = "%s-%02d-%02dT%02d:%02d:%02dZ" % (d[0], int(d[1]), int(d[2]), int(d[3]), int(d[4]), int(float(d[5])))
+            ep = epochos.setdefault(laikas, {})
+            continue
+        if ep is None or len(l) < 3 or not l[1:3].strip().isdigit():
+            continue
+        s, nr = l[0], int(l[1:3])
+        for k, kodas in enumerate(tipai.get(s, [])):
+            if kodas[0] != "S" or kodas in NETINKAMI_KODAI:
+                continue
+            if s == "R":
+                if nr not in glonass or kodas[1] not in "12":
+                    continue
+                mhz = 1602 + 0.5625 * glonass[nr] if kodas[1] == "1" else 1246 + 0.4375 * glonass[nr]
+            else:
+                mhz = DAZNIAI.get((s, kodas[1]))
+                if mhz is None:
+                    continue
+            try:
+                v = float(l[3 + 16 * k: 3 + 16 * k + 14])
+            except ValueError:
+                continue
+            raktas = (s, nr, round(mhz, 3))
+            ep[raktas] = max(v, ep.get(raktas, 0))
+    return epochos
+
+
+# ---------------------------------------------------------------- įvykių išskyrimas
+
+def _t(laikas):
+    return datetime.fromisoformat(laikas.replace("Z", "+00:00")).timestamp()
+
+
+def isskirti_ivykius(kelias):
+    """Paleidžia aptikimą per failą ir sujungia iš eilės einančias neramias epochas į įvykius."""
+    info, epochos = skaityti_rinex(kelias)
+    st = Stotis(info["kodas"], info.get("platuma"), info.get("ilguma"), info["intervalas_s"])
+    rez = [(e["laikas"], st.analizuoti(e)) for e in epochos]
+    ivykiai, dabar, tarpas = [], None, 0
+    for k, (laikas, r) in enumerate(rez):
+        neramu = r["priezastis"] != "normalu"
+        if neramu:
+            if dabar is None:
+                dabar = {"pradzia_k": k, "epochos": []}
+            dabar["epochos"].append((k, laikas, r))
+            tarpas = 0
+        elif dabar is not None:
+            tarpas += 1
+            if tarpas > 2:                       # 2 ramios epochos iš eilės – įvykis baigėsi
+                ivykiai.append(dabar)
+                dabar = None
+    if dabar:
+        ivykiai.append(dabar)
+    return info, [e["laikas"] for e in epochos], ivykiai
+
+
+def _stipriausia(ep):
+    """Stipriausia įvykio epocha: didžiausias kritimas kurioje nors juostoje."""
+    def stiprumas(x):
+        p = x[2]["rodikliai"].get("juostu_pokytis_db", {})
+        return max([abs(v) for v in p.values()] or [0])
+    return max(ep, key=stiprumas)
+
+
+def daznio_profilis(dazniai, laikai, pradzia_k, piko_laikas):
+    """Kiekvienam dažniui: kiek pakito signalas piko metu, lyginant su 10 epochų prieš įvykį."""
+    pries = [laikai[j] for j in range(max(0, pradzia_k - 12), max(0, pradzia_k - 1))]
+    baze = defaultdict(list)
+    for t in pries:
+        for k, v in dazniai.get(t, {}).items():
+            baze[k].append(v)
+    pokyciai = defaultdict(list)
+    for k, v in dazniai.get(piko_laikas, {}).items():
+        if len(baze.get(k, [])) >= 3:
+            pokyciai[k[2]].append(v - median(baze[k]))
+    return {mhz: (round(mean(v), 2), len(v)) for mhz, v in sorted(pokyciai.items())}
+
+
+# ---------------------------------------------------------------- pėdsakas ir klasė
+
+def apibudinti(profilis):
+    """Iš dažnio profilio: kurios sritys paveiktos, dažnių ribos, minimalus plotis."""
+    sritys = {}
+    for pav, nuo, iki, _ in SRITYS:
+        v = [(d, n) for mhz, (d, n) in profilis.items() if nuo <= mhz <= iki]
+        if v:
+            sritys[pav] = round(sum(d * n for d, n in v) / sum(n for _, n in v), 2)
+    paveikti = sorted(m for m, (d, n) in profilis.items() if d <= KRITO_DB)
+    sveiki = sorted(m for m, (d, n) in profilis.items() if d >= SVEIKAS_DB)
+    p = {"sritys_db": sritys, "paveikti_mhz": paveikti, "nepaveikti_mhz": sveiki}
+    if paveikti:
+        p["nuo_mhz"], p["iki_mhz"] = round(min(paveikti), 1), round(max(paveikti), 1)
+        p["plotis_bent_mhz"] = round(max(paveikti) - min(paveikti), 1)
+        zemiau = [m for m in sveiki if m < min(paveikti)]
+        auksciau = [m for m in sveiki if m > max(paveikti)]
+        p["riba_apacioje_mhz"] = round(max(zemiau), 1) if zemiau else None
+        p["riba_virsuje_mhz"] = round(min(auksciau), 1) if auksciau else None
+    return p
+
+
+def klasifikuoti(iv):
+    """Grąžina (klasė, tikimybė, paaiškinimas). Visos taisyklės paremtos fizika, todėl paaiškinamos žodžiais."""
+    s = iv["pedsakas"]["sritys_db"]
+    l1 = s.get("L1 sritis", 0)
+    zemos = [v for k, v in s.items() if k != "L1 sritis"]
+    zem_min = min(zemos) if zemos else 0
+    taisykles = iv["taisykles"]
+    kartu = iv["kartu_stotys"]
+    trukme = iv["trukme_s"]
+    kodel = []
+    p = iv["pedsakas"]
+    if p.get("paveikti_mhz"):
+        kodel.append(f"paveikta {p['nuo_mhz']}–{p['iki_mhz']} MHz"
+                     + (f" (plotis ≥ {p['plotis_bent_mhz']} MHz)" if p["plotis_bent_mhz"] >= 1 else ""))
+    if p.get("nepaveikti_mhz"):
+        kodel.append(f"nepaveikta {min(p['nepaveikti_mhz']):.0f}–{max(p['nepaveikti_mhz']):.0f} MHz dalis")
+    vieta = "vietinis (kitos stotys ramios)" if not kartu else f"kartu su {', '.join(kartu)}"
+    kodel.append(vieta)
+    kodel.append(f"trukmė {trukme:.0f} s, {'staigi' if iv['staigi'] else 'palaipsnė'} pradžia")
+
+    if "klastojimas" in iv["priezastys"]:
+        return "klastojimas", "didelė", "signalai sustiprėjo/suvienodėjo arba padėtis/laikas meluoja; " + "; ".join(kodel)
+    paveikti = p.get("paveikti_mhz", [])
+    l1_dazniai = {round(m) for m in paveikti if m > 1550}
+    zemi_dazniai = {round(m) for m in paveikti if m < 1300}
+    sveiki = set(round(m) for m in p.get("nepaveikti_mhz", []))
+    # L1 srities "spektras": B1I 1561, L1 1575, GLONASS G1 ~1598–1606
+    b1i, l1c, g1 = 1561 in l1_dazniai, 1575 in l1_dazniai, any(m >= 1590 for m in l1_dazniai)
+    if b1i and l1c and g1:
+        plotis = "platus, ≥ 40 MHz: 1561–1606"
+    elif (b1i or l1c) and g1:
+        plotis = "platus, ≥ 25 MHz: 1575–1606"
+    elif b1i and l1c:
+        plotis = "vidutinis, 1561–1575, GLONASS nepaliestas"
+    else:
+        plotis = "siauras"
+    l1_dominuoja = l1 <= KRITO_DB and (zem_min > SVEIKAS_DB - 0.5 or l1 - zem_min <= -4)
+    zem_dominuoja = zem_min <= KRITO_DB and (l1 > SVEIKAS_DB - 0.5 or zem_min - l1 <= -4)
+
+    # Tik GLONASS G1 (≥ 1598 MHz), o L1 1575 sveikas -> šaltinis virš 1606 MHz (gretima juosta)
+    l1_profilyje = any(abs(m - 1575.42) < 0.1 for m in iv["profilis"])
+    if g1 and not l1c and not b1i and l1_profilyje and not zemi_dazniai and len(l1_dazniai) >= 2:
+        return ("gretimos juostos siųstuvas virš 1606 MHz (pvz. palydovinis telefonas 1616–1626 MHz)", "maža",
+                "paveikti tik aukščiausi GLONASS G1 dažniai, L1 1575 MHz sveikas; " + "; ".join(kodel))
+    if l1_dominuoja and len(l1_dazniai) >= 2:
+        if len(kartu) >= 2:
+            return f"regioninis L1 trukdymas ({plotis})", "didelė", "nukentėjo L1 sritis keliose stotyse; " + "; ".join(kodel)
+        if trukme <= 300:
+            return (f"L1 trukdytuvas, judantis / transporto priemonėje ({plotis})", "vidutinė",
+                    "L1 sritis, viena stotis, trumpai; " + "; ".join(kodel))
+        return f"L1 trukdytuvas šalia stoties ({plotis})", "vidutinė", "L1 sritis, viena stotis, ilgai; " + "; ".join(kodel)
+    if zem_dominuoja and len(zemi_dazniai) >= 2:
+        l5 = s.get("L5/E5", 0)
+        auk = min(s.get("E6/B3", 0), s.get("L2/G2", 0))
+        if l5 <= KRITO_DB and auk > KRITO_DB:
+            kas = "aviacija (DME/TACAN, 960–1215 MHz)"
+        elif auk <= KRITO_DB and l5 > KRITO_DB:
+            kas = "L juostos radaras (1215–1400 MHz)"
+        else:
+            kas = "radaras arba aviacija (plati žemųjų juostų sritis)"
+        return f"žemųjų L juostų trukdis: {kas}", "vidutinė", "L1 sveika, krito žemesnės juostos; " + "; ".join(kodel)
+    if "R10" in taisykles:
+        return "priėmimo sąlygų pokytis (visos juostos sustiprėjo)", "vidutinė", "; ".join(kodel)
+    if l1 <= KRITO_DB and zem_min <= KRITO_DB:
+        if len(kartu) >= 2:
+            return "kosminiai orai / jonosfera", "vidutinė", "visos juostos keliose stotyse vienu metu; " + "; ".join(kodel)
+        if iv["staigi"] or iv["prarasta"] >= 0.3:
+            return "įrangos gedimas arba kliūtis", "vidutinė", "visos juostos, viena stotis, staigiai; " + "; ".join(kodel)
+        return "sniegas / apledėjimas / vietinė kliūtis", "maža", "visos juostos, viena stotis, palaipsniui; " + "; ".join(kodel)
+    if "R9" in taisykles:
+        return "atspindys / užstojimas (dalis palydovų)", "vidutinė", "svyruoja tik dalis palydovų; " + "; ".join(kodel)
+    return "neaiškus", "maža", "; ".join(kodel)
+
+
+def greitas_pedsakas(juostu_pokytis):
+    """Supaprastintas pėdsakas Sargo įspėjimams (tik juostų grupės, be GLONASS kanalų)."""
+    paveiktos = [j for j, v in juostu_pokytis.items() if v <= KRITO_DB]
+    sveikos = [j for j, v in juostu_pokytis.items() if v >= SVEIKAS_DB]
+    return {"paveikti_mhz": [JUOSTOS_MHZ.get(j, j) for j in sorted(paveiktos)],
+            "nepaveikti_mhz": [JUOSTOS_MHZ.get(j, j) for j in sorted(sveikos)],
+            "puolama": ("L1 sritis" if "1" in paveiktos and not [j for j in paveiktos if j != "1"]
+                        else "žemesnės juostos" if paveiktos and "1" not in paveiktos
+                        else "visos" if paveiktos else "—")}
+
+
+# ---------------------------------------------------------------- visas katalogas
+
+def katalogas(failai):
+    ivykiai = []
+    for kelias in failai:
+        info, laikai, iv = isskirti_ivykius(kelias)
+        if not iv:
+            continue
+        dazniai = skaityti_daznius(kelias)
+        for e in iv:
+            k, piko_laikas, r = _stipriausia(e["epochos"])
+            prof = daznio_profilis(dazniai, laikai, e["pradzia_k"], piko_laikas)
+            pradzia, pabaiga = e["epochos"][0][1], e["epochos"][-1][1]
+            pirma = e["epochos"][0][2]["rodikliai"].get("juostu_pokytis_db", {})
+            priezastys = {x[2]["priezastis"] for x in e["epochos"]}
+            if priezastys == {"atspindys_ar_uzstojimas"} and len(e["epochos"]) < 2:
+                continue                         # vienos epochos svyravimas – triukšmas, ne įvykis
+            ivykiai.append({
+                "stotis": info["kodas"], "lat": info.get("platuma"), "lon": info.get("ilguma"), "pradzia": pradzia, "pabaiga": pabaiga, "piko_laikas": piko_laikas,
+                "trukme_s": _t(pabaiga) - _t(pradzia) + info["intervalas_s"],
+                "staigi": min(pirma.values() or [0]) <= -4,
+                "priezastys": sorted({x[2]["priezastis"] for x in e["epochos"]}),
+                "taisykles": sorted({t for x in e["epochos"] for t in x[2]["taisykles"]}),
+                "prarasta": max(x[2]["rodikliai"].get("prarasta_palydovu_dalis", 0) for x in e["epochos"]),
+                "profilis": prof, "pedsakas": apibudinti(prof),
+            })
+        print(f"  {info['kodas']} {laikai[0][:10]}: {len(iv)} įvykiai", file=sys.stderr)
+    # Erdvinis pėdsakas: kurios kitos stotys (iki 400 km) turėjo įvykį tuo pačiu metu (±60 s)
+    from bendra import atstumas_km
+
+    def arti(a, b):
+        if None in (a["lat"], b["lat"]):
+            return True
+        return atstumas_km(a["lat"], a["lon"], b["lat"], b["lon"]) <= 400
+    for a in ivykiai:
+        a["kartu_stotys"] = sorted({b["stotis"] for b in ivykiai if b["stotis"] != a["stotis"] and arti(a, b)
+                                    and _t(b["pradzia"]) - 60 <= _t(a["pabaiga"]) and _t(a["pradzia"]) - 60 <= _t(b["pabaiga"])})
+    for a in ivykiai:
+        a["klase"], a["tikimybe"], a["kodel"] = klasifikuoti(a)
+    # Pasikartojimai: tos pačios klasės įvykiai toje pačioje stotyje
+    kiek = defaultdict(int)
+    for a in ivykiai:
+        kiek[(a["stotis"], a["klase"].split(" (")[0])] += 1
+    for a in ivykiai:
+        a["pasikartoja"] = kiek[(a["stotis"], a["klase"].split(" (")[0])]
+    return ivykiai
+
+
+def issaugoti(ivykiai, kelias):
+    with open(kelias, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["stotis", "pradzia", "trukme_s", "klase", "tikimybe", "nuo_mhz", "iki_mhz", "plotis_bent_mhz",
+                    "L1_sritis_db", "L2_G2_db", "E6_B3_db", "L5_E5_db", "kartu_stotys", "pasikartoja", "kodel"])
+        for a in ivykiai:
+            p, s = a["pedsakas"], a["pedsakas"]["sritys_db"]
+            w.writerow([a["stotis"], a["pradzia"], int(a["trukme_s"]), a["klase"], a["tikimybe"],
+                        p.get("nuo_mhz", ""), p.get("iki_mhz", ""), p.get("plotis_bent_mhz", ""),
+                        s.get("L1 sritis", ""), s.get("L2/G2", ""), s.get("E6/B3", ""), s.get("L5/E5", ""),
+                        " ".join(a["kartu_stotys"]), a["pasikartoja"], a["kodel"]])
+
+
+def piesti(ivykiai, kelias):
+    """Svarbiausių skirtingų klasių įvykių dažnių profiliai."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    prioritetas = ["L1 trukdytuvas", "žemųjų L juostų", "gretimos juostos", "įrangos gedimas", "regioninis", "klastojimas"]
+    rodomi = []
+    for pr in prioritetas:
+        kandidatai = [a for a in ivykiai if a["klase"].startswith(pr) and a["pedsakas"].get("paveikti_mhz")]
+        if kandidatai:
+            rodomi.append(min(kandidatai, key=lambda x: min(v[0] for v in x["profilis"].values())))
+    rodomi = rodomi[:4]
+    if not rodomi:
+        return
+    fig, asys = plt.subplots(len(rodomi), 1, figsize=(10, 2.6 * len(rodomi)), dpi=140, sharex=True)
+    asys = asys if len(rodomi) > 1 else [asys]
+    for ax, a in zip(asys, rodomi):
+        x = list(a["profilis"].keys())
+        y = [v[0] for v in a["profilis"].values()]
+        spalvos = ["#c0392b" if v <= KRITO_DB else "#95a5a6" if v < SVEIKAS_DB else "#2e86c1" for v in y]
+        ax.bar(x, y, width=2.2, color=spalvos)
+        ax.axhline(0, color="#444", lw=0.6)
+        ax.axhline(KRITO_DB, color="#c0392b", lw=0.6, ls="--")
+        ax.set_ylabel("pokytis, dB")
+        ax.set_title(f"{a['stotis']} {a['piko_laikas'][:16].replace('T', ' ')} UTC – {a['klase']}", fontsize=10)
+        ax.grid(alpha=0.2)
+        for pav, nuo, iki, _ in SRITYS:
+            ax.axvspan(nuo, iki, color="#f4f6f7", zorder=0)
+            ax.text((nuo + iki) / 2, 0.04, pav, ha="center", fontsize=7, color="#555",
+                    transform=ax.get_xaxis_transform())
+    asys[-1].set_xlabel("Dažnis, MHz (kiekvienas stulpelis – signalas; GLONASS – kiekvienas palydovas savo dažniu)")
+    fig.suptitle("Trukdžių pėdsakai: kuriuos dažnius trukdis palietė", fontsize=12)
+    fig.tight_layout()
+    fig.savefig(kelias)
+
+
+if __name__ == "__main__":
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    failai = sorted(set(args), key=lambda f: (re.search(r"_(\d{11})_", f).group(1) if re.search(r"_(\d{11})_", f) else f, f))
+    if not failai:
+        sys.exit(__doc__)
+    ivykiai = katalogas(failai)
+    aplankas = os.path.join(os.path.dirname(os.path.abspath(__file__)), "analize")
+    issaugoti(ivykiai, os.path.join(aplankas, "pedsaku_baze.csv"))
+    print(f"\n{'Stotis':<6} {'Pradžia (UTC)':<17} {'Trukmė':>7}  {'Klasė':<58} Dažniai")
+    for a in ivykiai:
+        p = a["pedsakas"]
+        d = f"{p['nuo_mhz']}–{p['iki_mhz']} MHz" if p.get("paveikti_mhz") else "—"
+        print(f"{a['stotis']:<6} {a['pradzia'][:16].replace('T', ' '):<17} {a['trukme_s']:>6.0f}s  {a['klase'][:58]:<58} {d:<20} ×{a['pasikartoja']}")
+    print(f"\nĮvykių: {len(ivykiai)}. Katalogas: analize/pedsaku_baze.csv")
+    if "--grafikas" in sys.argv:
+        piesti(ivykiai, os.path.join(aplankas, "pedsakai.png"))
+        print("Grafikas: analize/pedsakai.png")

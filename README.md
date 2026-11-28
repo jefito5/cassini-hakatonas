@@ -11,3 +11,56 @@ Our project develops a GNSS security monitoring system that distinguishes natura
 The system analyses GNSS measurements from each monitored site: signal strength per satellite and frequency band, receiver gain (AGC), satellite geometry (azimuth and elevation), position and clock. Statistical rules and an explainable scoring engine assess how reliable the signal is and identify the most likely cause of each anomaly. Context from nearby sites and open European reference stations (EUREF) shows whether an event is local or wide-area.
 The system works as an additional security layer on top of existing receivers: natural disturbances are logged without an alarm, while likely attacks are sent to the security team's SIEM (Wazuh) with the reasons, the affected sites and the suspected source area.
 Our key proposed innovation is incorporating the physical environment of each site into GNSS threat detection. A per-site sky mask describes where buildings and terrain block the sky, so weak signals from those directions are recognised as obstruction rather than attack. This reduces false alarms and improves threat classification. In the next step, the sky mask can be derived automatically from Copernicus Urban Atlas building height data.
+
+**How it works**
+```
+Station RINEX files (EUREF / LatPos / ASG-EUPOS / LitPOS) ─┐
+Phone GnssLogger log or live stream (adb)                  ─┼─> imitatorius.py (one per site, HMAC-signed JSON)
+                                                            ▼
+                                     TCP 7000 ──> sargas.py
+                                     1. detection rules R1–R11
+                                     2. cause: spoofing / jamming / obstruction (sky mask) / multipath / snow / equipment / space weather
+                                     3. network correlation: regional attack, jammer location, spoofer target point
+                                     4. time until a tower loses 5G-grade timing (oscillator holdover)
+                                                            ▼
+                                     ispejimai.jsonl ──> Wazuh agent ──> Wazuh manager ──> dashboard
+```
+Key principle: *nature can only weaken a signal, usually on all frequencies alike; only a human adds energy on specific frequencies or makes the signal lie consistently.* Today's attacks target L1/E1, so we compare it with L5/E5a.
+
+**Interference fingerprint (`pedsakas.py`).** Each station tracks many frequencies (GPS, Galileo, BeiDou, and GLONASS with a separate frequency per satellite). Together they act as a coarse spectrum analyser from 1176 to 1606 MHz. For each event we record which frequencies were hit, the bandwidth, location, timing and recurrence, then name the likely source and explain why.
+
+**Results on real data** (89 station-days, up to 44 stations in LT, LV, EE, PL, FI, including two G4 geomagnetic storms):
+- 15 wideband L1 jamming events (1561–1606 MHz): Suwałki 6×, Riga 5×, Vilnius 2×, DLKS, KURE. One narrower device (1561–1575 MHz).
+- A lower-L-band (aviation/radar-like) event at Redzikowo, and 3 adjacent-band events above 1606 MHz.
+- 0 false alarms during G4 storms; no continuous jamming at any ground station.
+- Ground vs sky: GPSJam (aircraft) shows regional jamming, while ground stations mostly see short *local* jammers.
+
+**Quick start** (Python 3.12)
+```bash
+python -m venv .venv && source .venv/bin/activate        # Windows: .venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+python atsisiusti.py --rinkinys visi                     # station data -> duomenys/
+python demo.py --greitis 0.25                            # full chain demo + detection-time report
+python pedsakas.py duomenys/*.crx* --grafikas            # fingerprint catalogue -> analize/
+python -m pytest testai -q
+```
+Wazuh: load `wazuh/local_rules.xml` into the manager, add `wazuh/agento_konfiguracija.xml` to the agent (levels: 3 log, 5 space weather, 10 jamming, 12 regional / forged telemetry, 13 spoofing).
+
+**Repository layout**
+
+| File | Purpose |
+|---|---|
+| `skaitytuvai.py` | RINEX and GnssLogger readers -> uniform epochs (incl. satellite azimuth/elevation) |
+| `aptikimas.py` | per-site rules R1–R11 and cause classification |
+| `dangaus_kauke.py`, `konfig/dangaus_kaukes.json` | per-site sky mask (buildings / terrain) |
+| `sargas.py` | TCP server, correlation, source location, Wazuh alerts |
+| `imitatorius.py` | site imitator: replays real data, injects simulated attacks and natural disturbances |
+| `pedsakas.py` | interference fingerprint and event catalogue |
+| `demo.py` | full demo with detection-time report |
+| `atsisiusti.py` | EUREF data download |
+| `bendra.py` | distances, frequency bands, HMAC signatures |
+| `wazuh/` | Wazuh rules and agent config |
+| `dokumentai/` | specification (LT), project page text, detailed README (LT) |
+| `analize/` | real-data analysis, charts, fingerprint catalogue |
+
+**Honest limits.** Attacks in the demo are simulated (no radio transmission); signal strengths are real. Station position/clock fields are simulated because RINEX has no PVT solution. Device type is a probabilistic, physics-based label: without AGC or I/Q recordings it cannot be proven. Slow time spoofing and spoofing on all bands at once remain hard; Galileo OSNMA is the next step.

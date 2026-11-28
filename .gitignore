@@ -12,3 +12,6 @@ gnss_results/
 *.rnx
 wazuh-docker/
 visualstudio/
+duomenys/
+.pytest_cache/
+konfig/kp.json

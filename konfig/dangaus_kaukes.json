@@ -1,0 +1,6 @@
+{
+  "_paaiskinimas": "Kur dangų užstoja pastatai ar reljefas. az_nuo/az_iki – azimutas laipsniais (0 = šiaurė, 90 = rytai), aukstis_iki – iki kokio aukščio virš horizonto. Pavyzdys – telefonas prie pastato.",
+  "KAUNAS-TEL": [
+    {"az_nuo": 200, "az_iki": 320, "aukstis_iki": 35, "aprasymas": "pastatas pietvakariuose (pavyzdys)"}
+  ]
+}

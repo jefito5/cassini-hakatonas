@@ -1,0 +1,3 @@
+hatanaka>=2.8
+matplotlib>=3.7   # tik analize/anomaliju_paieska.py grafikui
+pytest>=7         # tik testams

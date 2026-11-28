@@ -1,0 +1,33 @@
+{
+  "aprasymas": "Demonstracija: 2026-11-24 nuo 12:30:00 UTC. Viena epocha = 30 s stoties duomenų. Epochoje 35-36 SWKI stotyje yra TIKRAS įvykis (nesimuliuotas).",
+  "diena": "2026328",
+  "pradzios_laikas": "12:30:00",
+  "epochu": 160,
+  "ivykiai": [
+    {"pavadinimas": "Sniegas ant VAIN antenos", "tipas": "sniegas", "stotis": "VAIN",
+     "nuo_epochos": 15, "trukme_epochu": 25, "gylis_db": 6, "rampa_epochu": 8,
+     "tiketina": "sniegas_ar_apledejimas"},
+    {"pavadinimas": "Atspindžiai RIGA stotyje", "tipas": "atspindys", "stotis": "RIGA",
+     "nuo_epochos": 45, "trukme_epochu": 15, "dalis": 0.3,
+     "tiketina": "atspindys_ar_uzstojimas"},
+    {"pavadinimas": "Įrangos gedimas DLKS stotyje", "tipas": "irangos_gedimas", "stotis": "DLKS",
+     "nuo_epochos": 62, "trukme_epochu": 8, "gylis_db": 8, "prarasta_dalis": 0.4,
+     "tiketina": "irangos_gedimas"},
+    {"pavadinimas": "Geomagnetinė audra (Kp=7)", "tipas": "kosminiai_orai",
+     "nuo_epochos": 80, "trukme_epochu": 12, "gylis_db": 4, "kp": 7,
+     "tiketina": "kosminiai_orai"},
+    {"pavadinimas": "Trukdymas iš Karaliaučiaus (L1 + L2)", "tipas": "trukdymas",
+     "nuo_epochos": 105, "trukme_epochu": 12, "saltinis": {"lat": 54.71, "lon": 20.45},
+     "galia_db": 52, "juostos": ["1", "2"],
+     "tiketina": "trukdymas"},
+    {"pavadinimas": "Klastojimas iš Karaliaučiaus (L1/E1, +laikas, padėtis į vieną tašką)", "tipas": "klastojimas",
+     "nuo_epochos": 130, "trukme_epochu": 15, "centras": {"lat": 54.71, "lon": 20.45},
+     "spindulys_km": 230, "tikslas": {"lat": 54.89, "lon": 20.59}, "stiprumas_dbhz": 50,
+     "greitis_km_epochai": 3, "laiko_stumimas_ns_epochai": 50000,
+     "tiketina": "klastojimas"}
+  ],
+  "tikri_ivykiai": [
+    {"pavadinimas": "TIKRAS: SWKI L1/E1 kritimas, L2C ir L5 nepakito (2026-11-24 12:47:30 UTC)",
+     "stotis": "SWKI", "nuo_epochos": 35, "trukme_epochu": 2, "tiketina": "trukdymas"}
+  ]
+}
