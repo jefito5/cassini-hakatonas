@@ -261,3 +261,80 @@ def test_skaitytuvas_atmeta_pusiau_be_kodo_l2(tmp_path):
     juostos = {(p["nr"], p["juosta"]): p["stiprumas"] for p in ep[0]["palydovai"]}
     assert juostos[(1, "2")] == 40.0 and (2, "2") not in juostos
     assert ep[0]["palydovai"][0]["faze"] == 1e8
+
+
+# ---------------------------------------------------------------- R20–R23
+
+def _aukscio_epocha(k, klastote=False, prideti=0.0):
+    """GPS ir Galileo L1 + L5 su palydovų aukščiais; tikri signalai stipresni aukštesniems palydovams."""
+    pal = []
+    for s in ("G", "E"):
+        for i in range(6):
+            el = 15 + i * 12
+            cn0 = (52 - el * 0.15 + prideti) if klastote else (32 + el * 0.2)   # klastotė: priklausomybė atvirkščia
+            pal.append({"sistema": s, "nr": i + 1, "juosta": "1", "stiprumas": round(cn0, 2), "aukstis": el, "azimutas": i * 60})
+            pal.append({"sistema": s, "nr": i + 1, "juosta": "5", "stiprumas": 35 + el * 0.2, "aukstis": el, "azimutas": i * 60})
+    return {"laikas": f"2026-11-24T12:{k // 2:02d}:{(k % 2) * 30:02d}Z", "palydovai": pal}
+
+
+def test_r20_stiprumas_nepriklauso_nuo_aukscio():
+    st = Stotis("TEST", 54.0, 21.0, 30.0)
+    for k in range(10):
+        st.analizuoti(_aukscio_epocha(k))
+    taisykles = []
+    for k in range(10, 13):
+        r = st.analizuoti(_aukscio_epocha(k, klastote=True))
+        taisykles += r["taisykles"]
+    assert "R20" in taisykles and r["priezastis"] == "klastojimas"
+
+
+def test_r20_vien_koreliacijos_nepakanka():
+    st = Stotis("TEST", 54.0, 21.0, 30.0)
+    for k in range(10):
+        st.analizuoti(_aukscio_epocha(k))
+    for k in range(10, 13):                                 # koreliacija dingo, bet signalai nesustiprėjo ir nevienodi
+        e = _aukscio_epocha(k, klastote=True, prideti=-14)
+        r = st.analizuoti(e)
+    assert "R20" not in r["taisykles"]
+
+
+def test_r21_tolygus_silpnas_l1_kritimas():
+    st = paruosta_stotis()
+    r = st.analizuoti(stoties_epocha(10, l1=-2.0))          # 2 dB: per mažai R8/R15, bet krito VISI L1 palydovai
+    assert "R21" in r["taisykles"] and r["priezastis"] == "trukdymas"
+
+
+def test_r22_siauras_1575():
+    st = paruosta_stotis()
+    r = st.analizuoti(stoties_epocha(10, sistemu_l1={"G": -5.0, "E": -5.0}))   # GLONASS ir BeiDou sveiki
+    assert "R22" in r["taisykles"] and "R16" not in r["taisykles"] and r["priezastis"] == "trukdymas"
+
+
+def test_r22_be_galileo():
+    def ep(k, g):
+        pal = []
+        for s, d in (("G", g), ("R", 0.0)):
+            for i in range(6):
+                pal.append({"sistema": s, "nr": i + 1, "juosta": "1", "stiprumas": 42 + i + d})
+                pal.append({"sistema": s, "nr": i + 1, "juosta": "2", "stiprumas": 38 + i})
+        return {"laikas": f"2026-11-24T12:{k // 2:02d}:{(k % 2) * 30:02d}Z", "palydovai": pal}
+    st = Stotis("VLNS", 54.0, 25.0, 30.0)
+    for k in range(10):
+        st.analizuoti(ep(k, 0.0))
+    r = st.analizuoti(ep(10, -5.5))
+    assert "R22" in r["taisykles"] and r["priezastis"] == "trukdymas"
+
+
+def test_r23_zemosios_juostos():
+    def zemos(pal):
+        for s in pal:
+            if s["juosta"] == "5":
+                s["stiprumas"] -= 7
+        pal += [dict(s, juosta="7", stiprumas=s["stiprumas"]) for s in pal if s["juosta"] == "5"]
+    st = Stotis("TEST", 54.0, 21.0, 30.0)
+    def bazine(pal):
+        pal += [dict(s, juosta="7") for s in pal if s["juosta"] == "5"]
+    for k in range(10):
+        st.analizuoti(stoties_epocha(k, papildomai=bazine))
+    r = st.analizuoti(stoties_epocha(10, papildomai=zemos))
+    assert "R23" in r["taisykles"] and r["priezastis"] == "trukdymas" and r["stiprus"]

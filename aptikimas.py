@@ -28,6 +28,10 @@ Taisyklės:
     R17 pseudoatstumas nesutampa su faze daugeliui palydovų (sekimo klaidos – trukdymo/klastojimo požymis)
     R18 telefonas juda (vaikščiojimas nėra klastojimas)
     R19 telefono padėtį pateikė programa (Android MockLocation) (klastojimas)
+    R20 signalo stiprumas nepriklauso nuo palydovo aukščio – signalai iš vieno siųstuvo (klastojimas)
+    R21 vienoje juostoje krito beveik VISI palydovai, kitoje – beveik nė vienas (trukdymas: pakilo triukšmo lygis)
+    R22 1575 MHz dažnyje krito ir GPS, ir Galileo, o kitų dažnių sistemos sveikos – siauras trukdys (trukdymas)
+    R23 kelios žemosios juostos (L5, E5b, L2, E6) krito, L1 sveika – aviacija, radaras (trukdymas)
 """
 import math
 from collections import deque
@@ -57,6 +61,9 @@ LAIKRODZIO_SUOLIS_M = 300.0  # R6 stotims: 1 µs = 300 m (stebėta ramiu metu ir
 LAIKRODZIO_DREIFAS_M = 60.0  # R6 stotims: lėtas laiko "tempimas" – 2 epochos iš eilės
 CMC_RIBA_M = 10.0            # R17: kodo ir fazės skirtumo pokytis per epochą
 CMC_DALIS = 0.3              # R17: tiek palydovų (ramiu metu ≤ 14 %)
+VIENODUMAS_TIK_DB = 1.0      # R2 be stiprumo sąlygos: ramiu metu L1 sklaida niekada < 1,4 dB (7 stotys, 9 paros)
+KORELIACIJA_RIBA = 0.2       # R20: stiprumo ir aukščio koreliacija ramiu metu 0,6–0,96 (retai iki 0,1 vienai epochai)
+TOLYGUS_DALIS = 0.8          # R21: krito ≥ 80 % juostos palydovų (ramiu metu ≤ 30 %, tik tikrų trukdžių metu daugiau)
 SIDERINIS_POSLINKIS_S = 236  # palydovų geometrija kartojasi kas 23 h 56 min (~236 s anksčiau)
 KARTOJASI_DB = 2.0           # R14: šiandien ir vakar signalas skiriasi mažiau nei tiek
 JUDEJIMO_GREITIS = 0.7       # R18: m/s (ėjimas ~1,5 m/s, stovint 0)
@@ -82,7 +89,7 @@ TELEFONO_PROFILIS = {
 
 # Pasitikėjimo balas: kiek kiekvienas požymis prideda (+) arba atima (−) trukdymo versijai.
 # Trukdymas skelbiamas, kai balas ≥ 50; stiprus (patvirtinamas per 1 epochą), kai ≥ 60.
-BALAI_TRUKDYMAS = {"R7": 50, "R8": 40, "R15": 30, "R12": 25, "R17": 10}
+BALAI_TRUKDYMAS = {"R7": 50, "R8": 40, "R21": 40, "R22": 40, "R15": 30, "R23": 30, "R12": 25, "R17": 10}
 BALAI_PRIES = {"R13": -40, "R14": -30, "R16": -40, "R1": -20, "R11": -40, "R18": -20}
 TRUKDYMO_RIBA, STIPRAUS_RIBA = 50, 60
 
@@ -102,6 +109,19 @@ def siderine_baze(epochos, intervalas_s=30.0):
         for p in e["palydovai"]:
             vakar.setdefault((p["sistema"], p["nr"], p["juosta"]), {})[sek] = p["stiprumas"]
     return vakar
+
+
+def _koreliacija(poros):
+    """Pirsono koreliacija tarp porų pirmų ir antrų narių (None, jei sklaidos nėra)."""
+    n = len(poros)
+    mx = sum(x for x, _ in poros) / n
+    my = sum(y for _, y in poros) / n
+    sxy = sum((x - mx) * (y - my) for x, y in poros)
+    sxx = sum((x - mx) ** 2 for x, _ in poros)
+    syy = sum((y - my) ** 2 for _, y in poros)
+    if sxx < 1e-9 or syy < 1e-9:
+        return 0.0
+    return sxy / math.sqrt(sxx * syy)
 
 
 def palydovu_gedimai(rezultatai, min_stociu=3):
@@ -147,6 +167,7 @@ class Stotis:
         self.laikrodzio_pokytis = None           # paskutinių ramių epochų laikrodžio pokyčiai (m)
         self.dreifo_is_eiles = 0
         self.nuo_r1 = 999                        # kiek epochų praėjo nuo paskutinio visų juostų kritimo (R1)
+        self.koreliacija_is_eiles = 0            # R20: kiek epochų iš eilės stiprumas nepriklauso nuo aukščio
         # Telefonas (GnssLogger) siunčia kas 1 s, stotys kas 30 s
         self.telefonas = intervalas_s < 10
         self.bazes_ilgis = TELEFONO_PROFILIS["bazes_ilgis"] if self.telefonas else BAZES_ILGIS
@@ -367,6 +388,17 @@ class Stotis:
         krite = sum(1 for d in visi if d <= -2) / len(visi) if visi else 0
         rod["kritusiu_signalu_dalis"] = round(krite, 2)
         rod["svyruojanciu_palydovu_dalis"] = round(len(svyruojantys) / len(palydovai_su_baze), 2) if palydovai_su_baze else 0
+        # Kokia dalis kiekvienos juostos palydovų krito ≥ 1 dB. Trukdytuvas pakelia triukšmo lygį visai juostai,
+        # todėl krenta (beveik) VISI tos juostos palydovai; kliūtis ar atspindys – tik dalis.
+        krito_dalis = {j: sum(1 for d in v if d <= -1.0) / len(v) for j, v in pokyciai.items() if len(v) >= 6}
+        rod["krito_dalis"] = {j: round(v, 2) for j, v in krito_dalis.items()}
+        # Signalo stiprumo ir palydovo aukščio koreliacija: tikri signalai aukštesniems palydovams stipresni
+        # (trumpesnis kelias per atmosferą, antenos kryptingumas); klastotojo signalai ateina iš vieno siųstuvo.
+        su_aukstiu = [(p["stiprumas"], p["aukstis"]) for p in epocha["palydovai"]
+                      if p["juosta"] == "1" and p.get("aukstis") is not None and p["aukstis"] >= ZEMAS_AUKSTIS]
+        koreliacija = _koreliacija(su_aukstiu) if len(su_aukstiu) >= 6 else None
+        if koreliacija is not None:
+            rod["cn0_aukscio_koreliacija"] = round(koreliacija, 2)
 
         # 2. Taisyklės
         t = r["taisykles"]
@@ -377,7 +409,7 @@ class Stotis:
         if len(l1_dabar) >= 5:
             sklaida = pstdev(l1_dabar)
             rod["l1_sklaida_db"] = round(sklaida, 2)
-            if sklaida < VIENODUMAS_DB and (l1 or 0) >= KRITIMAS_DB:
+            if (sklaida < VIENODUMAS_DB and (l1 or 0) >= KRITIMAS_DB) or sklaida < VIENODUMAS_TIK_DB:
                 t.append("R2")
         # R3, R18, R19: padėtis
         self._padetis(epocha, rod, t)
@@ -465,7 +497,8 @@ class Stotis:
         krito_sistemu = [s for s, v in sistemu_pokytis.items() if v <= -SISTEMOS_KRITIMAS_DB]
         rod["krito_sistemu"] = len(krito_sistemu)
         # Telefone kūnas ar siena slopina visus dažnius vienodai, todėl be antros (L5) juostos R15 netaikome.
-        if len(krito_sistemu) >= 2 and l1 is not None and l1 <= -2.5                 and (kita > sveikos_riba if kita is not None else not self.telefonas):
+        if len(krito_sistemu) >= 2 and l1 is not None and l1 <= -2.5 \
+                and (kita > sveikos_riba if kita is not None else not self.telefonas):
             t.append("R15")
         # R16: tame pačiame 1575 MHz dažnyje GPS ir Galileo elgiasi skirtingai -> ne radijo trukdys
         #      Telefone kelių palydovų mediana per triukšminga (antenos kryptingumas), todėl tik stotims.
@@ -473,6 +506,41 @@ class Stotis:
         if not self.telefonas and g is not None and e is not None and min(g, e) <= -KRITIMAS_DB and max(g, e) > -1.0:
             t.append("R16")
             rod["anomali_sistema"] = "GPS" if g < e else "Galileo"
+        # R22: 1575 MHz dažnyje krito IR GPS, IR Galileo (vienodai), o kitų dažnių sistemos (GLONASS 1602,
+        #      BeiDou 1561) sveikos – siauros juostos trukdys tiksliai 1575 MHz. L1 vidurkis tai "praskiedžia",
+        #      todėl R8 jo nepagauna.
+        #      Imtuvas be Galileo (pvz. VLNS): visų GPS palydovų tolygus kritimas, kai GLONASS sveika, irgi
+        #      rodo 1575 MHz trukdį (visos GPS sistemos gedimas vienoje vietoje praktiškai neįmanomas).
+        kitos_sist = [v for s, v in sistemu_pokytis.items() if s in ("R", "C")]
+        gps_tolygiai = g is not None and e is None and len(sistemu_l1.get("G", [])) >= 4 \
+            and sum(1 for d in sistemu_l1["G"] if d <= -2.0) / len(sistemu_l1["G"]) >= TOLYGUS_DALIS
+        if not self.telefonas and g is not None and kitos_sist and max(kitos_sist) > -1.0 \
+                and (kita is None or kita > SVEIKA_DB) \
+                and ((e is not None and max(g, e) <= -KRITIMAS_DB and abs(g - e) <= 2.5)
+                     or (gps_tolygiai and g <= -KRITIMAS_DB)):
+            t.append("R22")
+            rod["siauras_1575_db"] = round(max(g, e) if e is not None else g, 2)
+        # R21: vienoje juostoje krito beveik visi palydovai, kitoje – beveik nė vienas. Trukdytuvas pakelia
+        #      visos juostos triukšmo lygį, todėl paveikia VISUS jos palydovus; kliūtis – tik dalį.
+        kd = rod["krito_dalis"]
+        if kita_j and "1" in kd and kita_j in kd and len(pokyciai.get("1", [])) >= 8:
+            if (kd["1"] >= TOLYGUS_DALIS and kd[kita_j] <= 0.2 and (l1 or 0) <= -1.5) or \
+                    (kd[kita_j] >= TOLYGUS_DALIS and kd["1"] <= 0.2 and (kita or 0) <= -1.5):
+                t.append("R21")
+        # R23: kelios žemosios juostos krito, o L1 sveika – aviacijos (DME/TACAN 960–1215 MHz) ar radaro trukdys
+        zemos = [j for j in ("5", "7", "2", "6") if juostu_pokytis.get(j, 0) <= -KRITIMAS_DB and kd.get(j, 0) >= 0.6]
+        if len(zemos) >= 2 and l1 is not None and l1 > -1.0:
+            t.append("R23")
+            rod["nukentejo"] = "zemesnes_juostos"
+        # R20: signalo stiprumas nepriklauso nuo palydovo aukščio (2 epochas iš eilės) – signalai iš vieno siųstuvo.
+        #      Telefone kūnas ir rankos šią priklausomybę iškraipo, todėl tik stotims.
+        #      Vien maža koreliacija nepakanka (kai palydovų su žinomu aukščiu mažai, ji kartais trumpam krenta),
+        #      todėl reikia ir antro požymio: signalai stipresni nei įprastai arba įtartinai vienodi.
+        kor = rod.get("cn0_aukscio_koreliacija")
+        if not self.telefonas and kor is not None:
+            self.koreliacija_is_eiles = self.koreliacija_is_eiles + 1 if kor < KORELIACIJA_RIBA else 0
+            if self.koreliacija_is_eiles >= 2 and ((l1 or 0) >= 1.0 or rod.get("l1_sklaida_db", 99) < 2.0):
+                t.append("R20")
         # R14: tas pats neįprastas signalas buvo ir vakar, kai palydovai buvo toje pačioje vietoje danguje
         if self.vakar and paros_sek is not None and len(neiprasti) >= 4:
             sek = int(round((paros_sek - SIDERINIS_POSLINKIS_S) / self.intervalas_s) * self.intervalas_s) % 86400
@@ -551,17 +619,21 @@ class Stotis:
         # 1) Požymiai, kurių gamta sukelti negali -> klastojimas
         # Telefone L1 sustiprėjimas vienas pats nieko neįrodo: pasukus telefoną ar priėjus prie lango
         # L1 antena pagerėja labiau nei silpna L5 antena. Telefonui reikia dar vieno požymio.
-        klastojimo = {"R2", "R3", "R6", "R19"} | (set() if self.telefonas else {"L1_sustiprejo"})
+        klastojimo = {"R2", "R3", "R6", "R19", "R20"} | (set() if self.telefonas else {"L1_sustiprejo"})
         if klastojimo & T:
             rod["pasitikejimas"] = min(100, 60 + 20 * (len(klastojimo & T) - 1) + (20 if "R17" in T else 0))
             return "klastojimas", True
         # 2) Trukdymas: sumuojame už ir prieš
         balas = sum(v for k, v in BALAI_TRUKDYMAS.items() if k in T)
         if balas:
-            if kita is not None and kita > -1.0:
-                balas += 10                              # palyginimo juosta visiškai sveika
+            if kita is not None and max(l1 if l1 is not None else -99, kita) > -1.0:
+                balas += 10                              # nepaveikta juosta (L1 arba palyginimo) visiškai sveika
             if l1 is not None and kita is not None and abs(l1 - kita) >= STIPRUS_DB:
                 balas += 10                              # didelis juostų skirtumas
+            if l1 is not None and kita is not None and abs(l1 - kita) >= 8:
+                balas += 10                              # labai didelis skirtumas – gamtoje tokio nėra
+            if "R22" in T and rod.get("siauras_1575_db", 0) <= -4.0:
+                balas += 10                              # stiprus siauras trukdys – patvirtinamas per vieną epochą
             if self.nuo_r1 <= 4 and not T & {"R7", "R8"}:
                 # Visų juostų įvykio "uodega": atsistatant L1 dažnai atsilieka nuo L2/L5. Vien R15/R12 čia
                 # trukdymo neįrodo – reikia tiesioginio požymio (R8 – juostų skirtumas, R7 – AGC)
@@ -573,6 +645,8 @@ class Stotis:
             # R1 ("visos juostos krito") rodo gamtą tik tada, kai tikrai yra kelios juostos. Tik L1 matančiame
             # imtuve R1 reiškia vien "L1 krito" – tą patį daro ir trukdytuvas, todėl baudos netaikome.
             balas += sum(v for k, v in BALAI_PRIES.items() if k in T and not (k == "R1" and kita is None))
+        if self.nuo_r1 <= 4 and not T & {"R7", "R8"}:
+            balas = min(balas, TRUKDYMO_RIBA - 10)       # visų juostų įvykio uodega: be R7/R8 aliarmo nekeliame
         balas = max(0, min(100, balas))
         rod["pasitikejimas"] = balas
         if balas >= TRUKDYMO_RIBA:
