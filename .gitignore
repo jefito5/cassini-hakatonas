@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+.vscode/
+.env
+data/
+irasai/
+gnss_results/
+*.jsonl
+*.crx
+*.crx.gz
+*.rnx
+wazuh-docker/
+visualstudio/
