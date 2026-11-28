@@ -60,6 +60,7 @@ Wazuh: load `wazuh/local_rules.xml` into the manager, add `wazuh/agento_konfigur
 | `sargas.py` | TCP server, correlation, source location, Wazuh alerts |
 | `imitatorius.py` | site imitator: replays real data, injects simulated attacks and natural disturbances |
 | `pedsakas.py` | interference fingerprint and event catalogue |
+| `saltiniai.py` | source identification: time shape (stationary / passing / duty cycle), device types, sky-direction test, solar radio burst detection, moving or airborne source, several sources at one site |
 | `demo.py` | full demo with detection-time report |
 | `atsisiusti.py` | EUREF data download |
 | `bendra.py` | distances, frequency bands, HMAC signatures |

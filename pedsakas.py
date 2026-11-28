@@ -9,9 +9,16 @@ Paleidimas (iš projekto aplanko):
     python pedsakas.py duomenys/*.crx duomenys/*.crx.gz          # visi failai, visos dienos
     python pedsakas.py duomenys/*2026328* --grafikas              # + pėdsakų grafikai
     python pedsakas.py duomenys/*.txt                             # telefono (GnssLogger) įrašai
+    python pedsakas.py duomenys/*.crx* --darbai=4                 # kiek failų apdoroti lygiagrečiai
+    python pedsakas.py duomenys/*.crx* --aplankas=/tmp/bandymas   # rezultatus rašyti kitur (neperrašyti katalogo)
+
+Šaltinio identifikavimas (saltiniai.py): laiko forma (stovintis / praeinantis / ciklas), prietaisų tipai
+pagal spektro pėdsaką, ryšiai tarp vietų (judantis šaltinis, orlaivis, keli šaltiniai vienoje vietoje).
+Perskaityti failai laikomi analize/.podelis/, todėl antras paleidimas greitas.
 
 Rezultatas:
     analize/pedsaku_baze.csv   – visų įvykių katalogas (pėdsakų bazė)
+    analize/prietaisu_tipai.csv – prietaisų tipai (P1, P2, ...) ir kur jie matyti
     analize/pedsakai.png       – svarbiausių įvykių dažnių profiliai (su --grafikas)
 """
 import csv
@@ -175,7 +182,42 @@ def isskirti_ivykius(kelias):
                 dabar = None
     if dabar:
         ivykiai.append(dabar)
+    # Laiko eilutė aplink kiekvieną įvykį (su ramiomis epochomis prieš ir po) – laiko pėdsakui
+    prides = 8 if not telefonas else 20
+    for iv in ivykiai:
+        k0, k1 = iv["epochos"][0][0], iv["epochos"][-1][0]
+        iv["serija"] = [(rez[k][0], rez[k][1]["rodikliai"].get("juostu_pokytis_db") or {},
+                         rez[k][1]["rodikliai"].get("agc_pokytis_db") or {})
+                        for k in range(max(0, k0 - prides), min(len(rez), k1 + prides + 1))]
+        piko = [_stipriausia(iv["epochos"])[0]] if not telefonas else [x[0] for x in iv["epochos"]]
+        iv["palydovai"] = palydovu_pokyciai(epochos, k0, piko, 10 if not telefonas else 60)
+    # Visos paros juostų pokyčiai – regioniniam patikrinimui (ar tuo pačiu metu krito ir kitos stotys)
+    info["eilute"] = {l: r["rodikliai"].get("juostu_pokytis_db") or {} for l, r in rez}
     return info, [e["laikas"] for e in epochos], ivykiai
+
+
+def palydovu_pokyciai(epochos, pradzia_k, piko_k, pries):
+    """Kiekvienam palydovo signalui: kiek krito piko metu, lyginant su ramiu laiku prieš įvykį,
+    ir iš kurios dangaus vietos jis atėjo. Prarastas signalas pažymimas krito_db = None."""
+    baze = defaultdict(list)
+    for e in epochos[max(0, pradzia_k - pries - 1):max(0, pradzia_k - 1)]:
+        for p in e["palydovai"]:
+            baze[(p["sistema"], p["nr"], p["juosta"])].append(p["stiprumas"])
+    dabar, kryptys = defaultdict(list), {}
+    for k in piko_k:
+        for p in epochos[k]["palydovai"]:
+            raktas = (p["sistema"], p["nr"], p["juosta"])
+            dabar[raktas].append(p["stiprumas"])
+            if p.get("azimutas") is not None and p.get("aukstis") is not None:
+                kryptys[raktas] = (p["azimutas"], p["aukstis"])
+    rez = []
+    for raktas, b in baze.items():
+        if len(b) < 3:
+            continue
+        az, el = kryptys.get(raktas, (None, None))
+        d = round(mean(dabar[raktas]) - median(b), 1) if raktas in dabar else None
+        rez.append({"sistema": raktas[0], "nr": raktas[1], "juosta": raktas[2], "az": az, "el": el, "krito_db": d})
+    return rez
 
 
 def _stipriausia(ep):
@@ -339,37 +381,86 @@ def greitas_pedsakas(juostu_pokytis):
 
 # ---------------------------------------------------------------- visas katalogas
 
-def katalogas(failai):
+PODELIO_VERSIJA = 3
+PODELIS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "analize", ".podelis")
+
+
+def failo_ivykiai(kelias):
+    """Vieno failo įvykiai su dažnių profiliu ir laiko eilute. Rezultatas saugomas podėlyje (cache),
+    todėl antrą kartą (keičiant tik klasifikavimą ar šaltinių analizę) failas nebeskaitomas."""
+    import pickle
+    st = os.stat(kelias)
+    raktas = (os.path.abspath(kelias), st.st_mtime, st.st_size, PODELIO_VERSIJA)
+    podelis = os.path.join(PODELIS, os.path.basename(kelias) + ".pkl")
+    if os.path.exists(podelis):
+        try:
+            with open(podelis, "rb") as f:
+                r, ivykiai, aprasas, eilute = pickle.load(f)
+            if r == raktas:
+                return ivykiai, aprasas, eilute
+        except Exception:
+            pass
+    info, laikai, iv = isskirti_ivykius(kelias)
     ivykiai = []
-    for kelias in failai:
-        info, laikai, iv = isskirti_ivykius(kelias)
-        if not iv:
-            continue
-        dazniai = skaityti_daznius(kelias)
-        telefonas = info["intervalas_s"] < 10
-        for e in iv:
-            k, piko_laikas, r = _stipriausia(e["epochos"])
-            if telefonas:
-                prof = daznio_profilis(dazniai, laikai, e["pradzia_k"], [x[1] for x in e["epochos"]], pries_epochu=60)
-            else:
-                prof = daznio_profilis(dazniai, laikai, e["pradzia_k"], piko_laikas)
-            pradzia, pabaiga = e["epochos"][0][1], e["epochos"][-1][1]
-            pirma = e["epochos"][0][2]["rodikliai"].get("juostu_pokytis_db", {})
-            priezastys = {x[2]["priezastis"] for x in e["epochos"]}
-            if priezastys == {"atspindys_ar_uzstojimas"} and len(e["epochos"]) < (2 if not telefonas else 5):
-                continue                         # trumpas svyravimas – triukšmas, ne įvykis
-            ivykiai.append({
-                "stotis": info["kodas"], "lat": info.get("platuma"), "lon": info.get("ilguma"), "pradzia": pradzia, "pabaiga": pabaiga, "piko_laikas": piko_laikas,
-                "trukme_s": _t(pabaiga) - _t(pradzia) + info["intervalas_s"],
-                "staigi": min(pirma.values() or [0]) <= -4,
-                "priezastys": sorted({x[2]["priezastis"] for x in e["epochos"]}),
-                "taisykles": sorted({t for x in e["epochos"] for t in x[2]["taisykles"]}),
-                "prarasta": max(x[2]["rodikliai"].get("prarasta_palydovu_dalis", 0) for x in e["epochos"]),
-                "profilis": prof, "pedsakas": apibudinti(prof), "telefonas": telefonas,
-                "agc_juostos": sorted({j for x in e["epochos"] if x[2]["priezastis"] == "trukdymas"
-                                       for j in x[2]["rodikliai"].get("agc_juostos", [])}),
-            })
-        print(f"  {info['kodas']} {laikai[0][:10]}: {len(iv)} įvykiai", file=sys.stderr)
+    telefonas = info["intervalas_s"] < 10
+    dazniai = skaityti_daznius(kelias) if iv else {}
+    for e in iv:
+        k, piko_laikas, r = _stipriausia(e["epochos"])
+        if telefonas:
+            prof = daznio_profilis(dazniai, laikai, e["pradzia_k"], [x[1] for x in e["epochos"]], pries_epochu=60)
+        else:
+            prof = daznio_profilis(dazniai, laikai, e["pradzia_k"], piko_laikas)
+        pradzia, pabaiga = e["epochos"][0][1], e["epochos"][-1][1]
+        pirma = e["epochos"][0][2]["rodikliai"].get("juostu_pokytis_db", {})
+        priezastys = {x[2]["priezastis"] for x in e["epochos"]}
+        if priezastys == {"atspindys_ar_uzstojimas"} and len(e["epochos"]) < (2 if not telefonas else 5):
+            continue                         # trumpas svyravimas – triukšmas, ne įvykis
+        ivykiai.append({
+            "stotis": info["kodas"], "lat": info.get("platuma"), "lon": info.get("ilguma"), "pradzia": pradzia,
+            "pabaiga": pabaiga, "piko_laikas": piko_laikas, "intervalas_s": info["intervalas_s"],
+            "trukme_s": _t(pabaiga) - _t(pradzia) + info["intervalas_s"],
+            "staigi": min(pirma.values() or [0]) <= -4,
+            "priezastys": sorted(priezastys),
+            "taisykles": sorted({t for x in e["epochos"] for t in x[2]["taisykles"]}),
+            "prarasta": max(x[2]["rodikliai"].get("prarasta_palydovu_dalis", 0) for x in e["epochos"]),
+            "profilis": prof, "pedsakas": apibudinti(prof), "telefonas": telefonas,
+            "agc_juostos": sorted({j for x in e["epochos"] if x[2]["priezastis"] == "trukdymas"
+                                   for j in x[2]["rodikliai"].get("agc_juostos", [])}),
+            "serija": e["serija"], "palydovai": e["palydovai"],
+        })
+    aprasas = f"{info['kodas']} {laikai[0][:10] if laikai else '?'}: {len(ivykiai)} įvykiai"
+    eilute = None if telefonas else {"stotis": info["kodas"], "lat": info.get("platuma"), "lon": info.get("ilguma"),
+                                     "pokyciai": info["eilute"]}
+    try:
+        os.makedirs(PODELIS, exist_ok=True)
+        with open(podelis, "wb") as f:
+            pickle.dump((raktas, ivykiai, aprasas, eilute), f)
+    except OSError:
+        pass
+    return ivykiai, aprasas, eilute
+
+
+# stotis -> {"lat", "lon", "pokyciai": {laikas: {juosta: dB}}} – užpildo katalogas(), naudoja saltiniai.py
+STOCIU_EILUTES = {}
+
+
+def katalogas(failai, darbai=None):
+    """Visų failų įvykiai. Failai apdorojami lygiagrečiai (kiekvienas atskirame procese)."""
+    from concurrent.futures import ProcessPoolExecutor
+    darbai = darbai or min(8, os.cpu_count() or 1, max(1, len(failai)))
+    ivykiai = []
+    if darbai > 1 and len(failai) > 1:
+        with ProcessPoolExecutor(darbai) as px:
+            rezultatai = list(px.map(failo_ivykiai, failai))
+    else:
+        rezultatai = [failo_ivykiai(f) for f in failai]
+    STOCIU_EILUTES.clear()
+    for iv, aprasas, eilute in rezultatai:
+        ivykiai += iv
+        if eilute:
+            st = STOCIU_EILUTES.setdefault(eilute["stotis"], {"lat": eilute["lat"], "lon": eilute["lon"], "pokyciai": {}})
+            st["pokyciai"].update(eilute["pokyciai"])
+        print("  " + aprasas, file=sys.stderr)
     # Erdvinis pėdsakas: kurios kitos stotys (iki 400 km) turėjo įvykį tuo pačiu metu (±60 s)
     from bendra import atstumas_km
 
@@ -395,13 +486,32 @@ def issaugoti(ivykiai, kelias):
     with open(kelias, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["stotis", "pradzia", "trukme_s", "klase", "tikimybe", "nuo_mhz", "iki_mhz", "plotis_bent_mhz",
-                    "L1_sritis_db", "L2_G2_db", "E6_B3_db", "L5_E5_db", "kartu_stotys", "pasikartoja", "kodel"])
+                    "L1_sritis_db", "L2_G2_db", "E6_B3_db", "L5_E5_db", "kartu_stotys", "pasikartoja", "kodel",
+                    "prietaisas", "l1_centras_mhz", "gylis_db", "laiko_forma", "impulsai", "kilimas_s", "kritimas_s",
+                    "artimiausias_km", "laiko_kodel", "kryptis", "kryptis_azimutas", "krypties_kodel"])
         for a in ivykiai:
             p, s = a["pedsakas"], a["pedsakas"]["sritys_db"]
+            lk, sp = a.get("laikas", {}), a.get("spektras", {})
+            art = lk.get("artimiausias_km")
             w.writerow([a["stotis"], a["pradzia"], int(a["trukme_s"]), a["klase"], a["tikimybe"],
                         p.get("nuo_mhz", ""), p.get("iki_mhz", ""), p.get("plotis_bent_mhz", ""),
                         s.get("L1 sritis", ""), s.get("L2/G2", ""), s.get("E6/B3", ""), s.get("L5/E5", ""),
-                        " ".join(a["kartu_stotys"]), a["pasikartoja"], a["kodel"]])
+                        " ".join(a["kartu_stotys"]), a["pasikartoja"], a["kodel"],
+                        a.get("prietaisas", ""), sp.get("centras_mhz", ""), lk.get("gylis_db", ""),
+                        lk.get("forma", ""), lk.get("impulsai", ""), lk.get("kilimas_s", ""), lk.get("kritimas_s", ""),
+                        f"{art[0]}–{art[1]}" if art else "", lk.get("kodel", ""),
+                        a.get("kryptis", {}).get("kryptis", ""), a.get("kryptis", {}).get("azimutas", ""),
+                        a.get("kryptis", {}).get("kodel", "")])
+
+
+def issaugoti_tipus(aprasai, kelias):
+    with open(kelias, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        laukai = ["tipas", "klase", "ivykiu", "stotys", "dienos", "valandos_utc", "dazniai", "centras_mhz",
+                  "gylis_db", "formos", "dvi_sritys"]
+        w.writerow(laukai)
+        for a in aprasai:
+            w.writerow([" ".join(a[k]) if isinstance(a[k], list) else a[k] for k in laukai])
 
 
 def piesti(ivykiai, kelias):
@@ -445,15 +555,31 @@ if __name__ == "__main__":
     failai = sorted(set(args), key=lambda f: (re.search(r"_(\d{11})_", f).group(1) if re.search(r"_(\d{11})_", f) else f, f))
     if not failai:
         sys.exit(__doc__)
-    ivykiai = katalogas(failai)
+    darbai = None
+    for a in sys.argv[1:]:
+        if a.startswith("--darbai="):
+            darbai = int(a.split("=")[1])
+    ivykiai = katalogas(failai, darbai)
+    import saltiniai
+    aprasai, rysiu_sarasas = saltiniai.analizuoti(ivykiai, STOCIU_EILUTES)
     aplankas = os.path.join(os.path.dirname(os.path.abspath(__file__)), "analize")
+    for a in sys.argv[1:]:
+        if a.startswith("--aplankas="):
+            aplankas = a.split("=", 1)[1]
+            os.makedirs(aplankas, exist_ok=True)
     issaugoti(ivykiai, os.path.join(aplankas, "pedsaku_baze.csv"))
-    print(f"\n{'Stotis':<6} {'Pradžia (UTC)':<17} {'Trukmė':>7}  {'Klasė':<58} Dažniai")
+    issaugoti_tipus(aprasai, os.path.join(aplankas, "prietaisu_tipai.csv"))
+    print(f"\n{'Stotis':<10} {'Pradžia (UTC)':<17} {'Trukmė':>7}  {'Klasė':<52} {'Dažniai':<20} {'Tipas':<5} Laiko forma")
     for a in ivykiai:
         p = a["pedsakas"]
-        d = f"{p['nuo_mhz']}–{p['iki_mhz']} MHz" if p.get("paveikti_mhz") else "—"
-        print(f"{a['stotis']:<6} {a['pradzia'][:16].replace('T', ' '):<17} {a['trukme_s']:>6.0f}s  {a['klase'][:58]:<58} {d:<20} ×{a['pasikartoja']}")
-    print(f"\nĮvykių: {len(ivykiai)}. Katalogas: analize/pedsaku_baze.csv")
+        if a.get("telefonas") and a.get("agc_juostos"):
+            d = ", ".join(JUOSTOS_MHZ.get(j, j) for j in a["agc_juostos"]) + " MHz (AGC)"
+        else:
+            d = f"{p['nuo_mhz']}–{p['iki_mhz']} MHz" if p.get("paveikti_mhz") else "—"
+        print(f"{a['stotis'][:10]:<10} {a['pradzia'][:16].replace('T', ' '):<17} {a['trukme_s']:>6.0f}s  "
+              f"{a['klase'][:52]:<52} {d:<20} {a.get('prietaisas') or '':<5} {a['laikas']['forma']}")
+    saltiniai.spausdinti(aprasai, rysiu_sarasas)
+    print(f"\nĮvykių: {len(ivykiai)}. Katalogas: {aplankas}/pedsaku_baze.csv, tipai: {aplankas}/prietaisu_tipai.csv")
     if "--grafikas" in sys.argv:
         piesti(ivykiai, os.path.join(aplankas, "pedsakai.png"))
         print("Grafikas: analize/pedsakai.png")

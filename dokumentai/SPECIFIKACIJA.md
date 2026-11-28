@@ -226,3 +226,67 @@ GPSJam (lėktuvų ADS-B duomenys) tomis dienomis rodo stiprų trukdymą virš Li
 Išvada: **oro ir žemės sluoksniai mato skirtingas grėsmes**. Regioninis trukdymas veikia aviaciją, o antžeminę infrastruktūrą (stotis, bokštus) dažniausiai veikia **vietiniai trukdytuvai**, kurių iš oro nesimato. Pilnam vaizdui reikia abiejų sluoksnių.
 
 Grafikas: `analize/pedsakai.png`. Katalogas: `analize/pedsaku_baze.csv`.
+
+## 11. Šaltinio identifikavimas (`saltiniai.py`)
+
+Dažnių pėdsakas atsako, **kokiu dažniu** trukdė. Šaltinio identifikavimas prideda, **koks prietaisas**, **ar tas pats** ir **ar juda**. Paleidžiama kartu su `pedsakas.py`.
+
+### Laiko pėdsakas (kaip trukdžio galia kito laike)
+
+Matuojama puolamos juostos kritimo kreivė. Telefone naudojamas AGC kritimas, nes jis tiesiogiai seka trukdžio galią. Įjungimas nustatomas su histereze: įsijungia viršijus ribą, išsijungia nukritus žemiau 60 % ribos.
+
+| Forma | Požymis | Reikšmė |
+|---|---|---|
+| Stovintis, įjungiamas | staigūs kraštai, plokščia viršūnė | prietaisas stovėjo vietoje, buvo įjungtas ir išjungtas |
+| Praeinantis šaltinis | simetriškas kilimas ir kritimas, apvali viršūnė; geriau tinka modelis `A − 10·log10(1 + ((t − t0)/τ)²)` nei stačiakampis | šaltinis pravažiavo; τ = atstumas / greitis, todėl esant 50–90 km/h gaunamas artimiausias atstumas |
+| Pakopinis | du pastovūs galios lygiai | persijungė, buvo užstotas ar staiga nutolo |
+| Staigus įjungimas, lėtas nykimas (arba atvirkščiai) | vienas kraštas status, kitas lėtas | įjungtas arti ir tolsta (arba artėjo ir buvo išjungtas) |
+| Reguliarus ciklas | ≥ 4 impulsai, periodo svyravimas < 25 % | automatinis įrenginys (besisukantis radaras, programuotas trukdytuvas) |
+| Pertraukiamas | nereguliarūs impulsai | rankinis valdymas ar judėjimas tarp kliūčių |
+
+Riba: stotys matuoja kas 30 s, telefonas kas 1 s. Trukdytuvo vidinio dažnio skenavimo (mikrosekundės–milisekundės) šiais duomenimis matyti negalima, matomas tik įjungimas ir išjungimas. Stotims dauguma įvykių trunka 1–3 epochas, todėl jų forma dažnai „per trumpa formai“. Toks rezultatas ir pateikiamas, nespėliojama.
+
+### Spektro pėdsakas ir prietaisų tipai
+
+Kiekvienos dažnių grupės kritimas (L5, E5b, L2, G2, B3, E6, B1I, L1, G1 apatinė ir viršutinė pusė) padalijamas iš didžiausio. Gaunama **forma, nepriklausanti nuo atstumo**: tas pats prietaisas arti ir toli duoda tą patį pėdsaką. Pridedamas L1 srities centras (MHz). Telefone pėdsakas sudaromas iš AGC pagal juostas. Įvykiai su panašiu pėdsaku (skirtumas ≤ 0,30) sujungiami į tipą P1, P2 ir t. t.
+
+**Tas pats tipas reiškia tą patį prietaiso modelį, ne būtinai tą patį fizinį prietaisą** (pigūs trukdytuvai gaminami masiškai). Todėl ryšiai pateikiami kaip hipotezės.
+
+### Ryšiai tarp įvykių
+
+| Ryšys | Kaip nustatoma |
+|---|---|
+| Vienu metu kelios vietos | radijo horizontas `4,12·(√h₁ + √h₂)` km. Automobilis (2 m) ir stoties antena (10 m) mato vienas kitą ~19 km atstumu. Jei stotys toliau, apskaičiuojamas mažiausias aukštis, kuriame turi būti vienas šaltinis. Šimtai metrų ar daugiau reiškia orlaivį arba du šaltinius |
+| Galimai judantis šaltinis | tas pats tipas iš eilės skirtingose stotyse, reikalingas greitis 30–130 km/h |
+| Vienas tipas, kelios vietos / viena vieta, keli tipai | pagal tipų ir stočių sąsajas |
+| Seansas | to paties tipo įvykiai vienoje vietoje su tarpais iki 10 min (telefonas) ar 30 min (stotis) |
+| Kartojasi | tas pats tipas toje pačioje vietoje skirtingomis dienomis; paros laikas, savaitės dienos, ar kartojasi tuo pačiu metu ±30 min |
+| Du šaltiniai vienu metu? | paveikta L1 ir L5/E5, o tarp jų (L2, E6) sveika |
+| Regioninis reiškinys | žr. žemiau |
+
+### Krypties testas (vienai stočiai)
+
+Kiekvienam įvykiui tikrinama, **iš kurios dangaus pusės** krito palydovai (GPS ir Galileo kryptys iš navigacijos failo).
+
+**Trukdytuvo krypties iš vienos stoties C/N0 duomenimis nustatyti negalima.** Trukdys pakelia triukšmo lygį imtuvo įėjime, todėl visų tos juostos palydovų C/N0 krenta vienodai, kad ir kur danguje jie būtų. Duomenys tai patvirtina: L1 trukdžių įvykiuose krito 57–100 % palydovų, išsidėsčiusių 220–316° azimuto lanke. Trukdytuvo vietai reikia kelių stočių (tinklelio paieška, `sargas.py`).
+
+Testas atskiria tris atvejus:
+
+| Rezultatas | Požymis | Reikšmė |
+|---|---|---|
+| Visomis kryptimis | krito ≥ 60 % palydovų | priežastis pačioje antenoje ar imtuve: radijo energija (trukdys, Saulės pliūpsnis) arba gedimas, sniegas, užstotas telefonas. Kuris iš jų, sprendžia juostų palyginimas |
+| Vienas sektorius | kritę palydovai telpa ≤ 100° azimuto lanke, už jo ≥ 2 sveiki | kliūtis ar atspindys **ta kryptimi**: grąžinamas azimutas ir aukštis |
+| Keli palydovai | krito 1–2 iš ≥ 6 | palydovo ar jo signalo kelio problema, ne radijo trukdys |
+
+### Regioninis patikrinimas: ar tai Saulė
+
+Kiekvienam stoties įvykiui tikrinamos **visos** stotys, ne tik tos, kuriose įvykis aptiktas: kiek jų tuo pačiu metu (±1 epocha) turėjo ≥ 1,5 dB kritimą bent 2 juostose. Jei paveikta ≥ 3 stotys ir ≥ 60 % visų stočių per ≥ 200 km, tai ne vietinis prietaisas, nes antžeminio trukdytuvo radijo horizontas yra ~19 km. Jei visose paveiktose stotyse Saulė virš horizonto, įvykis perklasifikuojamas į **„Saulės radijo pliūpsnis“** ir prie prietaisų nebepriskiriamas.
+
+### Rezultatai (7 stotys × 9 paros ir 8 telefono įrašai, 57 įvykiai)
+
+- **P1** – platus L1 trukdytuvas (1561–1605 MHz, centras ~1595 MHz): 15 įvykių, SWKI ir RIGA. Prie SWKI 10 įvykių 4 skirtingomis dienomis, visi 10:07–17:45 UTC, naktį nė vieno. Tai **žmogaus veiklos ritmas** (eismas Via Baltica keliu), ne gamtos.
+- **2025-11-11 10:03 UTC – Saulės radijo pliūpsnis, ne trukdytuvas.** Iš pradžių DLKS ir LAMA (439 km) buvo klasifikuoti kaip „žemųjų L juostų trukdis“. Regioninis patikrinimas parodė, kad tuo metu kritimą keliose juostose matė **visos 7 stotys iš 7** (iki 622 km), visose Saulė buvo 15–18° virš horizonto, o krito beveik visi palydovai visomis kryptimis. Tai sutampa su **X5.1 klasės Saulės žybsniu** (pikas ~10:04 UTC) ir ESA SMOS užfiksuotu ~30 min 1,4 GHz radijo pliūpsniu.
+- **RIGA**: 5 skirtingi pėdsakai, vadinasi, vietą veikia keli skirtingų tipų šaltiniai.
+- **Telefonas, 2026-11-27 13:43–13:49 UTC**: vienas L5 tipas (P2), 4 pliūpsniai per 6 min su impulsais kas 6–10 s. Atitinka aviacijos ar radaro įrangą, ne nešiojamą L1 trukdytuvą.
+
+Rezultatai: `analize/pedsaku_baze.csv` (stulpeliai `prietaisas`, `laiko_forma`, `artimiausias_km`, `kryptis`, `kryptis_azimutas` ir kt.), `analize/prietaisu_tipai.csv`. Bandymams: `python pedsakas.py ... --aplankas=KITUR`, kad nebūtų perrašytas pilnas katalogas.

@@ -102,6 +102,7 @@ atpažįsta tik iš AGC.
 | `imitatorius.py` | stoties / bokšto imitatorius su atakų ir gamtos įvykių modeliais |
 | `demo.py` | visa grandinė + aptikimo laiko ataskaita |
 | `pedsakas.py` | trukdžio pėdsakas: dažniai, plotis, vieta, laikas, klasė su paaiškinimu; pėdsakų katalogas |
+| `saltiniai.py` | šaltinio identifikavimas: laiko forma (stovintis, praeinantis, ciklas), prietaisų tipai, krypties testas, Saulės pliūpsnio atpažinimas, judantis šaltinis, orlaivis, keli šaltiniai vienoje vietoje |
 | `atsisiusti.py` | EUREF stočių failų parsisiuntimas (audros, ramios, eilinės dienos) |
 | `konfig/stotys.csv` | 7 stotys: koordinatės, atstumas iki Karaliaučiaus, bazinės reikšmės, generatorius |
 | `konfig/scenarijus_demo.json` | demonstracijos įvykiai |
