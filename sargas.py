@@ -155,7 +155,8 @@ class Sargas:
 
     def _stoties_ispejimas(self, st, r, iv):
         p, rod = iv["nauja"], r["rodikliai"]
-        bendra = {"duomenu_laikas": r["duomenu_laikas"], "epocha": r.get("epocha"), "taisykles": r["taisykles"],
+        bendra = {"duomenu_laikas": r["duomenu_laikas"], "epocha": r.get("epocha"),
+                  "intervalas_s": st.intervalas_s, "taisykles": r["taisykles"],
                   "pasitikejimas": r.get("pasitikejimas", 0),
                   "juostu_pokytis_db": rod.get("juostu_pokytis_db"), "priezastis": p,
                   "pedsakas": greitas_pedsakas(rod.get("juostu_pokytis_db") or {})}

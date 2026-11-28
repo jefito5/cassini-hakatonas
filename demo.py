@@ -109,6 +109,15 @@ def ataskaita(sc, t0, greitis):
         h0, m0, s0 = map(int, sc["pradzios_laikas"].split(":"))
         return ((hh - h0) * 3600 + (mm - m0) * 60 + (ss - s0)) // 30
 
+    def intervalas(ip):
+        # epochos ilgis sekundėmis: stotims 30 s, telefonui 1 s (senesniuose įspėjimuose lauko nėra)
+        if ip.get("intervalas_s"):
+            return float(ip["intervalas_s"])
+        return 1.0 if str(ip.get("stotis", "")).upper().startswith("KAUNAS-TEL") else 30.0
+
+    stoties = [ip for ip in ispejimai if intervalas(ip) >= 10]
+    telefono = [ip for ip in ispejimai if intervalas(ip) < 10]
+
     print("\n" + "=" * 100)
     print(f"{'Įvykis':<62} {'Tikėtina':<24} {'Sargo išvada':<24} Aptikta per")
     print("-" * 100)
@@ -116,7 +125,7 @@ def ataskaita(sc, t0, greitis):
     for iv in sorted(visi, key=lambda x: x["nuo_epochos"]):
         nuo, iki = iv["nuo_epochos"], iv["nuo_epochos"] + iv["trukme_epochu"] + 2
         tinkami = []
-        for ip in ispejimai:
+        for ip in stoties:          # scenarijaus epochos yra 30 s stočių epochos; telefono epochos – sekundės
             if ip["tipas"] in ("atsistatė", "regioninė_ataka_baigėsi"):
                 continue
             if ip["stotis"] not in ("REGIONAS", "TINKLAS") and iv.get("stotis") and ip["stotis"] != iv["stotis"]:
@@ -129,11 +138,21 @@ def ataskaita(sc, t0, greitis):
         if tinkami:
             e, ip = min(tinkami, key=lambda x: (x[0], -x[1]["lygis"]))
             isvada = max((x[1] for x in tinkami), key=lambda x: x["lygis"])["tipas"]
-            kada = f"{e - nuo + 1} ep. ({(e - nuo + 1) * 30} s duomenų)"
+            n = e - nuo + 1
+            kada = f"{n} ep. ({n * intervalas(ip):.0f} s duomenų)"
         else:
             isvada, kada = "—", "neaptikta"
         zyme = "★ " if iv["tikras"] else ""
         print(f"{zyme + iv['pavadinimas'][:60]:<62} {iv['tiketina']:<24} {isvada:<24} {kada}")
+    if telefono:
+        print("-" * 100)
+        print("Telefono įrašai (1 s epochos, laikas nuo įrašo pradžios):")
+        for ip in telefono:
+            if ip["tipas"] == "atsistatė" or ip.get("epocha") is None:
+                continue
+            s = ip["epocha"] * intervalas(ip)
+            print(f"  {ip['stotis']:<14} {ip['tipas']:<24} lygis {ip['lygis']:<3} po {s:.0f} s "
+                  f"({ip.get('duomenu_laikas', '')[11:19]} UTC)")
     aukšti = [ip for ip in ispejimai if ip["lygis"] >= 10]
     print("-" * 100)
     print(f"Iš viso įspėjimų: {len(ispejimai)}, iš jų aliarmų (lygis ≥ 10): {len(aukšti)}. ★ = tikras įvykis tikruose duomenyse.")
