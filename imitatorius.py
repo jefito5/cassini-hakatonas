@@ -7,7 +7,7 @@ Pagal scenarijaus failą gali įterpti simuliuotas atakas ir natūralius trikdž
 Pavyzdžiai:
     python imitatorius.py duomenys/SWKI00POL_S_20263280000_01D_30S_MO.crx --nuo 12:30:00
     python imitatorius.py duomenys/LAMA00POL_R_20263280000_01D_30S_MO.crx --scenarijus konfig/scenarijus_demo.json
-    python imitatorius.py telefonas.txt                          # GnssLogger failas
+    python imitatorius.py duomenys/gnss_log_2026_11_28_11_11_10.txt --stotis KAUNAS-TEL   # GnssLogger failas
     adb shell 'tail -n +1 -f ...' | python imitatorius.py - --stotis Kaunas-gyvas   # gyvas telefonas
 
 Svarbu: jokio tikro radijo siuntimo. Atakos yra tik skaičių pakeitimai duomenyse.
@@ -24,7 +24,7 @@ import zlib
 from datetime import datetime, timezone
 
 from bendra import atstumas_km, pasirasyti, skaityti_stotis
-from skaitytuvai import gnsslogger_epochos, skaityti_gnsslogger, skaityti_rinex
+from skaitytuvai import gnsslogger_epochos, skaityti_faila
 
 
 # ------------------------------------------------------------------ įvykių modeliai
@@ -66,9 +66,11 @@ def taikyti_ivykius(epocha, k, ivykiai, stotis, lat, lon, rng):
                     liko.append(p)
                 epocha["palydovai"] = liko
                 if epocha.get("stiprinimas_db"):
+                    # AGC seka visą galią juostoje (triukšmas + trukdis). Signalo ir triukšmo santykis krenta
+                    # tiek pat, kiek pakyla bendra galia, todėl AGC sumažėja maždaug tiek pat dB.
                     for raktas in epocha["stiprinimas_db"]:
                         if raktas[-1] in juostos:          # raktas pvz. "G1": paskutinis simbolis – juosta
-                            epocha["stiprinimas_db"][raktas] = round(epocha["stiprinimas_db"][raktas] - 0.6 * poveikis, 2)
+                            epocha["stiprinimas_db"][raktas] = round(epocha["stiprinimas_db"][raktas] - poveikis, 2)
                 paveikta = True
 
         elif tipas == "klastojimas":
@@ -161,10 +163,8 @@ def main():
     gyvai = arg.failas == "-"
     if gyvai:
         info, epochos = {"kodas": arg.stotis or "telefonas", "intervalas_s": 1.0}, gnsslogger_epochos(sys.stdin)
-    elif arg.failas.endswith(".txt"):
-        info, epochos = skaityti_gnsslogger(arg.failas)
     else:
-        info, epochos = skaityti_rinex(arg.failas)
+        info, epochos = skaityti_faila(arg.failas)     # RINEX (.crx/.rnx/.gz) arba GnssLogger (.txt)
     kodas = arg.stotis or info["kodas"]
     lat = info.get("platuma") or stotys.get(kodas, {}).get("platuma")
     lon = info.get("ilguma") or stotys.get(kodas, {}).get("ilguma")

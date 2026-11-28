@@ -28,6 +28,20 @@ POSLINKIS_M = 30.0           # R3: stovinti stotis "pajudėjo"
 LAIKRODIS_NS = 1000.0        # R6: laikrodžio šuolis (1 mikrosekundė)
 AGC_DB = 3.0                 # R7: stiprinimo (AGC) kritimas
 
+# ---- Telefono (GnssLogger, 1 s) profilis. Telefono signalai kas sekundę svyruoja daug labiau nei
+# stoties 30 s vidurkiai (ranka, kūnas, prasta antena), todėl bazė ilgesnė, ribos platesnės,
+# o įvykis patvirtinamas pagal kelių sekundžių langą. Patikrinta su tikrais Samsung S21 ir Pixel 8 įrašais.
+TELEFONO_PROFILIS = {
+    "bazes_ilgis": 60,           # 1 min ramių matavimų
+    "svyravimas_db": 8.0,        # R9: vienas telefono palydovas lengvai pašoka 4–6 dB
+    "svyruojanciu_dalis": 0.4,
+    "agc_db": 4.0,               # Samsung AGC ramiu metu svyruoja ±3 dB
+    "langas": 5,                 # patvirtinimas: bent 3 iš paskutinių 5 sekundžių
+    "langas_reikia": 3,
+    "ramu_reikia": 10,           # atgal į "normalu" tik po 10 ramių sekundžių iš eilės (be "mirksėjimo")
+    "laikrodis_ns": 5000.0,      # R6: telefono laikrodis pirmomis sekundėmis pasitaiso ~1 µs žingsniais
+}
+
 # Wazuh lygiai
 LYGIAI = {"normalu": 0, "atspindys_ar_uzstojimas": 3, "sniegas_ar_apledejimas": 3,
           "irangos_gedimas": 3, "priemimo_salygu_pokytis": 3, "uzstojimas_pagal_kauke": 3, "trukdymas": 10, "klastojimas": 13}
@@ -52,6 +66,16 @@ class Stotis:
         self.ivykio_pradzia = None
         self.paskutinis_laikas = None            # spragoms aptikti
         self.naturalus_is_eiles = 0              # kiek epochų iš eilės trunka natūralus trikdis
+        # Telefonas (GnssLogger) siunčia kas 1 s, stotys kas 30 s
+        self.telefonas = intervalas_s < 10
+        self.bazes_ilgis = TELEFONO_PROFILIS["bazes_ilgis"] if self.telefonas else BAZES_ILGIS
+        self.svyravimas_db = TELEFONO_PROFILIS["svyravimas_db"] if self.telefonas else SVYRAVIMAS_DB
+        self.svyruojanciu_dalis = TELEFONO_PROFILIS["svyruojanciu_dalis"] if self.telefonas else 0.2
+        self.agc_db = TELEFONO_PROFILIS["agc_db"] if self.telefonas else AGC_DB
+        self.laikrodis_ns = TELEFONO_PROFILIS["laikrodis_ns"] if self.telefonas else LAIKRODIS_NS
+        self.istorija = deque(maxlen=TELEFONO_PROFILIS["langas"])   # telefonui: paskutinių sekundžių priežastys
+        self.ramu_is_eiles = 0
+        self.nuo_atakos = 999                    # telefonui: kiek sekundžių praėjo nuo paskutinio atakos požymio
 
     def _patikrinti_spraga(self, laikas):
         """Po ilgos duomenų spragos bazė pasensta (palydovai pasislinko), todėl ją pradedame iš naujo."""
@@ -77,9 +101,9 @@ class Stotis:
     def _atnaujinti_bazes(self, epocha):
         for p in epocha["palydovai"]:
             k = (p["sistema"], p["nr"], p["juosta"])
-            self.baze.setdefault(k, deque(maxlen=BAZES_ILGIS)).append(p["stiprumas"])
+            self.baze.setdefault(k, deque(maxlen=self.bazes_ilgis)).append(p["stiprumas"])
         for j, v in (epocha.get("stiprinimas_db") or {}).items():
-            self.agc_baze.setdefault(j, deque(maxlen=BAZES_ILGIS)).append(v)
+            self.agc_baze.setdefault(j, deque(maxlen=self.bazes_ilgis)).append(v)
 
     # ---------------------------------------------------------------- pagrindinė
 
@@ -105,12 +129,16 @@ class Stotis:
             d = p["stiprumas"] - median(hist)
             pokyciai.setdefault(p["juosta"], []).append(d)
             palydovai_su_baze.add((p["sistema"], p["nr"]))
-            if abs(d) >= SVYRAVIMAS_DB:
+            if abs(d) >= self.svyravimas_db:
                 svyruojantys.add((p["sistema"], p["nr"]))
             if d <= -KRITIMAS_DB and p.get("azimutas") is not None and p.get("aukstis") is not None:
                 krite_su_kryptimi[(p["sistema"], p["nr"])] = uzstota(self.kauke, p["azimutas"], p["aukstis"])
 
-        juostu_pokytis = {j: sum(v) / len(v) for j, v in pokyciai.items() if len(v) >= 4}
+        # Stotims – vidurkis. Telefonui – mediana: vienas sumirksėjęs palydovas neturi pakeisti visos juostos.
+        if self.telefonas:
+            juostu_pokytis = {j: median(v) for j, v in pokyciai.items() if len(v) >= 4}
+        else:
+            juostu_pokytis = {j: sum(v) / len(v) for j, v in pokyciai.items() if len(v) >= 4}
         rod["juostu_pokytis_db"] = {j: round(v, 2) for j, v in juostu_pokytis.items()}
 
         # Dingę palydovai: buvo bazėje ir matyti praeitą kartą, o dabar nebėra
@@ -158,12 +186,16 @@ class Stotis:
         lk = epocha.get("laikrodis")
         if lk and lk.get("poslinkis_ns") is not None:
             a = self.ankstesnis_laikrodis
+            # Telefono imtuvas kartais perkrauna laikrodį (HardwareClockDiscontinuityCount padidėja).
+            # Tai ne ataka, o tik nauja atskaita, todėl tokio šuolio nevertiname.
+            if a and a.get("nutrukimai") != lk.get("nutrukimai"):
+                a = None
             if a and a.get("laikas_ns") is not None and lk.get("laikas_ns") is not None:
                 dt = (lk["laikas_ns"] - a["laikas_ns"]) / 1e9
                 prognoze = a["poslinkis_ns"] + (a.get("drift_ns_s") or 0) * dt
                 nuokrypis = lk["poslinkis_ns"] - prognoze
                 rod["laikrodzio_nuokrypis_ns"] = round(nuokrypis, 1)
-                if abs(nuokrypis) > LAIKRODIS_NS:
+                if abs(nuokrypis) > self.laikrodis_ns:
                     t.append("R6")
             self.ankstesnis_laikrodis = lk
         # R7: stiprinimas (AGC) krito – į juostą atėjo papildomos energijos
@@ -176,14 +208,26 @@ class Stotis:
         if agc_pokytis:
             rod["agc_pokytis_db"] = {j: round(v, 2) for j, v in agc_pokytis.items()}
             # Stiprinimas matuojamas kiekvienai sistemai ir juostai atskirai (pvz. "G1", "E5").
-            # R7 – kai krito daugumoje jų (vienas triukšmingas matavimas aliarmo nesukelia).
-            krite_agc = sum(1 for v in agc_pokytis.values() if v <= -AGC_DB)
-            if krite_agc >= max(2, len(agc_pokytis) / 2):
-                t.append("R7")
+            # Vertiname kiekvieną juostą atskirai: trukdis dažnai būna tik vienoje (pvz. tik L5),
+            # tada kitose juostose AGC nepakinta ir bendras balsavimas jį "užgožtų".
+            # Juosta laikoma paveikta, kai krito bent pusėje jos matavimų (vienas triukšmingas nesvarbu).
+            pagal_juosta = {}
+            for raktas, v in agc_pokytis.items():
+                pagal_juosta.setdefault(raktas[-1], []).append(v)
+            agc_juostos = sorted(j for j, v in pagal_juosta.items()
+                                 if sum(1 for x in v if x <= -self.agc_db) >= max(1, len(v) / 2)
+                                 and median(v) <= -self.agc_db)
+            if agc_juostos:
+                rod["agc_juostos"] = agc_juostos
+                # Stotyse AGC nėra. Kai kurie telefonai rodo tik vieną matavimą – tada reikia bent dviejų sistemų.
+                if len(agc_pokytis) >= 2:
+                    t.append("R7")
         # R8: L1 elgiasi kitaip nei kita juosta (gamta paveikia juostas panašiai)
         # Trukdis signalą tik SILPNINA, todėl bent viena juosta turi būti kritusi
+        # Telefone abi juostos dažnai krenta kartu (ranka, kišenė, siena), tik L5 antena silpnesnė ir krenta
+        # daugiau. Todėl telefonui reikia, kad kita juosta liktų sveika.
         if l1 is not None and kita is not None and abs(l1 - kita) >= JUOSTU_SKIRTUMAS_DB \
-                and min(l1, kita) <= -KRITIMAS_DB:
+                and min(l1, kita) <= -KRITIMAS_DB and (not self.telefonas or max(l1, kita) > -KRITIMAS_DB):
             t.append("R8")
             # kuri pusė nukentėjo: L1 (šiandieninės atakos) ar žemesnės juostos (aviacija, radarai)
             rod["nukentejo"] = "L1" if l1 < kita else "zemesnes_juostos"
@@ -191,7 +235,7 @@ class Stotis:
         if l1 is not None and kita is not None and min(l1, kita) >= KRITIMAS_DB and "L1_sustiprejo" not in t:
             t.append("R10")
         # R9: dalis palydovų stipriai svyruoja, o vidurkis beveik nekinta (atspindžiai)
-        if rod["svyruojanciu_palydovu_dalis"] >= 0.2 and "R1" not in t and "R8" not in t:
+        if rod["svyruojanciu_palydovu_dalis"] >= self.svyruojanciu_dalis and "R1" not in t and "R8" not in t:
             t.append("R9")
         # R11: dauguma kritusių palydovų yra už kliūties pagal dangaus kaukę -> užstojimas, ne ataka
         if len(krite_su_kryptimi) >= 3:
@@ -222,7 +266,10 @@ class Stotis:
     def _priezastis(self, t, l1, kita, prarasta, agc_pokytis):
         """Sprendimo medis. Grąžina (priežastis, ar įvykis stiprus)."""
         # 1) Požymiai, kurių gamta sukelti negali -> klastojimas
-        if {"R2", "R3", "R6", "L1_sustiprejo"} & set(t):
+        # Telefone L1 sustiprėjimas vienas pats nieko neįrodo: pasukus telefoną ar priėjus prie lango
+        # L1 antena pagerėja labiau nei silpna L5 antena. Telefonui reikia dar vieno požymio.
+        klastojimo = {"R2", "R3", "R6"} if self.telefonas else {"R2", "R3", "R6", "L1_sustiprejo"}
+        if klastojimo & set(t):
             return "klastojimas", True
         # 2) Atėjo papildomos energijos arba nukentėjo tik L1 -> trukdymas
         if "R7" in t or "R8" in t:
@@ -250,6 +297,8 @@ class Stotis:
         Įvykis grąžinamas tik pasikeitus būsenai (kad neužtvindytume SIEM tais pačiais aliarmais).
         """
         p = rezultatas["priezastis"]
+        if self.telefonas:
+            return self._patvirtinti_telefonui(rezultatas)
         if p == self.kandidatas:
             self.kandidato_kartai += 1
         else:
@@ -261,4 +310,32 @@ class Stotis:
             if p != "normalu":
                 self.ivykio_pradzia = rezultatas["duomenu_laikas"]
             return {"nauja": p, "ankstesne": ankstesne}
+        return None
+
+    def _patvirtinti_telefonui(self, rezultatas):
+        """Telefono duomenys kas 1 s, o trukdžiai dažnai pertraukiami (įsijungia ir išsijungia kas kelias
+        sekundes). Todėl įvykį patvirtiname, kai priežastis pasikartoja bent 3 iš paskutinių 5 sekundžių,
+        o grįžtame į "normalu" tik po 10 ramių sekundžių iš eilės. Taip nėra "mirksėjimo" aliarmų."""
+        p = rezultatas["priezastis"]
+        self.istorija.append(p)
+        self.ramu_is_eiles = self.ramu_is_eiles + 1 if p == "normalu" else 0
+        self.nuo_atakos = 0 if LYGIAI[p] >= 10 else self.nuo_atakos + 1
+        nauja = None
+        kandidatai = [x for x in set(self.istorija) if x != "normalu"
+                      and self.istorija.count(x) >= TELEFONO_PROFILIS["langas_reikia"]]
+        if kandidatai:
+            nauja = max(kandidatai, key=lambda x: LYGIAI[x])    # pavojingiausia priežastis laimi
+            # Pertraukiama ataka (įsijungia ir išsijungia) laikoma vienu įvykiu: kol nuo paskutinio
+            # atakos požymio nepraėjo 10 s, jos nepakeičiame į natūralią priežastį
+            if LYGIAI.get(self.busena, 0) >= 10 and LYGIAI[nauja] < LYGIAI[self.busena] \
+                    and self.nuo_atakos < TELEFONO_PROFILIS["ramu_reikia"]:
+                nauja = None
+        elif self.ramu_is_eiles >= TELEFONO_PROFILIS["ramu_reikia"]:
+            nauja = "normalu"
+        if nauja and nauja != self.busena:
+            ankstesne = self.busena
+            self.busena = nauja
+            if nauja != "normalu":
+                self.ivykio_pradzia = rezultatas["duomenu_laikas"]
+            return {"nauja": nauja, "ankstesne": ankstesne}
         return None

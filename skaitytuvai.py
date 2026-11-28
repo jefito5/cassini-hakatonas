@@ -139,7 +139,8 @@ def gnsslogger_epochos(eiluciu_srautas):
             # float tokio dydžio skaičiuje prarastų kelis šimtus nanosekundžių tikslumo.
             laikrodis = {"poslinkis_ns": int(p["FullBiasNanos"]) + round(float(p.get("BiasNanos") or 0)),
                          "drift_ns_s": _skaicius(p, "DriftNanosPerSecond"),
-                         "laikas_ns": int(p["TimeNanos"])}
+                         "laikas_ns": int(p["TimeNanos"]),
+                         "nutrukimai": int(float(p.get("HardwareClockDiscontinuityCount") or 0))}
         except (KeyError, ValueError, TypeError):
             pass
 
@@ -235,12 +236,47 @@ def gnsslogger_epochos(eiluciu_srautas):
         yield e
 
 
+def telefono_pavadinimas(kelias):
+    """GnssLogger failo pavadinimas -> stoties kodas.
+
+    'gnss_log_2026_11_28_11_11_10.txt'          -> 'TEL-11:11:10'
+    'prie_ktu_gnss_log_2026_11_28_11_11_10.txt' -> 'prie_ktu'   (jei prieš 'gnss_log' yra jūsų užrašas)
+    """
+    vardas = os.path.basename(kelias)
+    if vardas.endswith(".txt"):
+        vardas = vardas[:-4]
+    if "gnss_log" in vardas:
+        priesdelis, _, likusi = vardas.partition("gnss_log")
+        priesdelis = priesdelis.strip("_- ")
+        if priesdelis:
+            return priesdelis
+        dalys = likusi.strip("_").split("_")
+        if len(dalys) >= 6:
+            return "TEL-" + ":".join(dalys[3:6])
+    return vardas or "telefonas"
+
+
+def yra_gnsslogger(kelias):
+    """Ar failas yra GnssLogger įrašas (.txt arba .csv su 'Raw,' eilutėmis)."""
+    if kelias.lower().endswith((".txt", ".csv")):
+        return True
+    return False
+
+
+def skaityti_faila(kelias):
+    """Bet koks palaikomas failas -> (informacija, epochos): RINEX (.crx/.rnx/.gz) arba GnssLogger (.txt)."""
+    if yra_gnsslogger(kelias):
+        return skaityti_gnsslogger(kelias)
+    return skaityti_rinex(kelias)
+
+
 def skaityti_gnsslogger(kelias):
     """Visas GnssLogger failas -> (informacija, epochos)."""
     with open(kelias, encoding="utf-8", errors="replace") as f:
         epochos = list(gnsslogger_epochos(f))
-    # Visi GnssLogger failai prasideda "gnss_log_", todėl tikrą pavadinimą reikia duoti per --stotis
-    info = {"kodas": "telefonas", "intervalas_s": 1.0}
+    if not epochos:
+        raise ValueError(f"{kelias}: nerasta 'Raw' eilučių. Ar GnssLogger nustatymuose įjungtas Raw matavimų įrašymas?")
+    info = {"kodas": telefono_pavadinimas(kelias), "intervalas_s": 1.0, "telefonas": True}
     fiksai = [e["padetis"] for e in epochos if e["padetis"]]
     if fiksai:
         info["platuma"] = sorted(p["lat"] for p in fiksai)[len(fiksai) // 2]

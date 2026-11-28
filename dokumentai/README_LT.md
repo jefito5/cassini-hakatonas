@@ -39,7 +39,8 @@ pip install -r requirements.txt
 
 # 2. Visa demonstracija vienu kartu (~3 min; --greitis 0.25 -> ~45 s)
 python demo.py
-python demo.py --telefonas duomenys/telefonas.txt     # + telefonas kaip "Kauno bokštas"
+python demo.py --telefonas duomenys/gnss_log_2021_12_30_15_32_49.txt   # konkretus telefono įrašas
+# Visi duomenys/*gnss_log*.txt prijungiami automatiškai (KAUNAS-TEL, KAUNAS-TEL2, ...); --be-telefono juos išjungia
 
 # 3. Arba rankiniu būdu, atskiruose terminaluose
 python sargas.py --kp-failas konfig/kp.json
@@ -52,13 +53,34 @@ adb shell 'tail -n +1 -f $(ls -t /sdcard/Android/data/com.google.android.apps.lo
 
 # 5. Tikrų duomenų analizė per visą parą ir SWKI grafikas
 python analize/anomaliju_paieska.py duomenys/*.crx
+python analize/anomaliju_paieska.py duomenys/*.txt          # telefono (GnssLogger) įrašai, be tinklo
 
 # 6. Pėdsakų katalogas per visas dienas + grafikas
 python pedsakas.py duomenys/*.crx duomenys/*.crx.gz --grafikas
+python pedsakas.py duomenys/*.txt                            # telefono įrašų pėdsakai
 
 # 7. Testai
 python -m pytest testai -q
 ```
+
+## Telefono įrašai (GnssLogger .txt)
+
+Visi įrankiai priima GnssLogger failus (pvz. `gnss_log_2021_12_30_15_32_49.txt`): `imitatorius.py`, `demo.py`,
+`pedsakas.py`, `analize/anomaliju_paieska.py`. Stoties pavadinimas imamas iš failo: jei prieš `gnss_log` yra
+jūsų užrašas (`prie_ktu_gnss_log_....txt`), jis tampa pavadinimu, kitaip `TEL-15:32:49`.
+
+Telefonas matuoja kas sekundę, o atskiro palydovo signalas dėl rankos, kūno ir silpnos antenos šokinėja keliais dB.
+Todėl telefonui naudojamas atskiras profilis (`TELEFONO_PROFILIS` faile `aptikimas.py`):
+- bazė 1 min, juostos pokytis skaičiuojamas mediana, ne vidurkiu;
+- AGC vertinamas kiekvienai juostai atskirai, nes trukdis dažnai būna tik L5 arba tik L1;
+- įvykis patvirtinamas, kai kartojasi bent 3 iš 5 paskutinių sekundžių, o baigiasi po 10 ramių sekundžių
+  (pertraukiamas trukdis lieka vienu įvykiu);
+- vien L1 sustiprėjimas telefone nelaikomas klastojimu (pasukus telefoną L1 antena pagerėja labiau nei L5);
+- laikrodžio šuolis po imtuvo laikrodžio perkrovimo (HardwareClockDiscontinuityCount) ignoruojamas.
+
+Patarimai matuojant: GnssLogger nustatymuose įjungti Raw matavimus, telefoną laikyti vietoje (stotis laikoma
+nejudančia), geriausia dviejų dažnių telefonas (L1 + L5, pvz. Pixel), nes tik L1 matantis telefonas trukdį
+atpažįsta tik iš AGC.
 
 ## Wazuh
 

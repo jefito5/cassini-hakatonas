@@ -19,7 +19,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 from aptikimas import Stotis
-from bendra import KARALIAUCIUS, atstumas_km, patikrinti, skaityti_stotis
+from bendra import JUOSTU_PAVADINIMAI, KARALIAUCIUS, atstumas_km, patikrinti, skaityti_stotis
 from dangaus_kauke import skaityti_kaukes
 from pedsakas import greitas_pedsakas
 
@@ -169,10 +169,16 @@ class Sargas:
                         laikrodzio_nuokrypis_ns=rod.get("laikrodzio_nuokrypis_ns"), **bendra)
         elif p == "trukdymas":
             iki = laikas_iki_gedimo_min(gen)
+            if rod.get("agc_juostos"):
+                kur = "papildoma radijo energija juostoje " + ", ".join(JUOSTU_PAVADINIMAI.get(j, j) for j in rod["agc_juostos"])
+            elif rod.get("nukentejo") == "zemesnes_juostos":
+                kur = "nukentėjo žemesnės juostos, L1 sveika"
+            else:
+                kur = "L1 nukentėjo kitaip nei kitos juostos"
             self.ispeti("trukdymas", 10, st.kodas,
-                        f"TRUKDYMAS: L1 nukentėjo kitaip nei kitos juostos ({', '.join(r['taisykles'])}). "
+                        f"TRUKDYMAS: {kur} ({', '.join(r['taisykles'])}). "
                         f"Generatorius {gen}: tikslumas išliks ~{iki} min.",
-                        laikas_iki_gedimo_min=iki, generatorius=gen, **bendra)
+                        laikas_iki_gedimo_min=iki, generatorius=gen, agc_juostos=rod.get("agc_juostos"), **bendra)
         else:
             self.ispeti(p, 3, st.kodas, "natūralus trikdis, aliarmas nekeliamas (" + ", ".join(r["taisykles"]) + ")",
                         **bendra)

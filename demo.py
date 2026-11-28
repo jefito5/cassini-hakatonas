@@ -2,7 +2,12 @@
 
     python demo.py                     # visos stotys iš duomenys/*.crx, 1 epocha per sekundę (~3 min)
     python demo.py --greitis 0.5       # dvigubai greičiau
-    python demo.py --telefonas duomenys/telefonas.txt   # prijungti ir telefono įrašą kaip "Kauno bokštą"
+    python demo.py --telefonas duomenys/gnss_log_2021_12_30_15_32_49.txt   # konkretus telefono įrašas
+    python demo.py --be-telefono       # tik stotys
+
+Telefono įrašai (GnssLogger .txt) duomenys/ aplanke randami automatiškai: visi failai, kurių pavadinime
+yra "gnss_log" (pvz. gnss_log_2021_12_30_15_32_49.txt arba prie_ktu_gnss_log_....txt).
+Pirmas tampa KAUNAS-TEL ("Kauno bokštas", jam galioja dangaus kaukė), kiti KAUNAS-TEL2, KAUNAS-TEL3 ...
 
 Ką daro:
   1. Paleidžia Sargą (sargas.py).
@@ -23,6 +28,7 @@ SCENARIJUS = "konfig/scenarijus_demo.json"
 KP_FAILAS = "konfig/kp.json"
 ISPEJIMAI = "ispejimai.jsonl"
 TIESA = "tiesa.jsonl"
+TELEFONO_KELIAS = "duomenys/*gnss_log*.txt"     # GnssLogger įrašai, pvz. gnss_log_2021_12_30_15_32_49.txt
 
 
 def rasyti_kp(kp):
@@ -33,7 +39,8 @@ def rasyti_kp(kp):
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("--greitis", type=float, default=1.0)
-    a.add_argument("--telefonas", default=None)
+    a.add_argument("--telefonas", default=None, help="konkretus GnssLogger .txt failas (kitaip imami visi " + TELEFONO_KELIAS + ")")
+    a.add_argument("--be-telefono", action="store_true", help="nejungti telefono įrašų")
     a.add_argument("--epochu", type=int, default=None)
     arg = a.parse_args()
 
@@ -55,11 +62,22 @@ def main():
             [py, "imitatorius.py", f, "--nuo", sc["pradzios_laikas"], "--epochu", str(epochu),
              "--greitis", str(arg.greitis), "--pradzia-unix", str(t0),
              "--scenarijus", SCENARIJUS, "--tiesa", TIESA]))
-    if arg.telefonas:
+    if arg.be_telefono:
+        telefonai = []
+    elif arg.telefonas:
+        telefonai = [arg.telefonas]
+    else:
+        telefonai = sorted(glob.glob(TELEFONO_KELIAS))
+    for i, f in enumerate(telefonai, start=1):
+        stotis = "KAUNAS-TEL" if i == 1 else f"KAUNAS-TEL{i}"
+        print(f"Telefono įrašas: {f} -> {stotis}")
         procesai.append(subprocess.Popen(
-            [py, "imitatorius.py", arg.telefonas, "--stotis", "KAUNAS-TEL", "--epochu", str(epochu),
+            [py, "imitatorius.py", f, "--stotis", stotis, "--epochu", str(epochu),
              "--greitis", str(arg.greitis), "--pradzia-unix", str(t0),
              "--scenarijus", SCENARIJUS, "--tiesa", TIESA]))
+    if not failai and not telefonai:
+        procesai[0].terminate()
+        sys.exit("duomenys/ aplanke nerasta nei stočių RINEX failų, nei GnssLogger .txt įrašų.")
 
     # Kp keičiamas kosminių orų įvykio metu (imituoja NOAA duomenų srautą)
     def kp_valdymas():

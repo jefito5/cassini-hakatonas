@@ -41,6 +41,8 @@ python -m venv .venv && source .venv/bin/activate        # Windows: .venv\Script
 pip install -r requirements.txt
 python atsisiusti.py --rinkinys visi                     # station data -> duomenys/
 python demo.py --greitis 0.25                            # full chain demo + detection-time report
+                                                         # (duomenys/*gnss_log*.txt phone logs are added automatically)
+python analize/anomaliju_paieska.py duomenys/*.txt       # offline analysis of phone (GnssLogger) logs
 python pedsakas.py duomenys/*.crx* --grafikas            # fingerprint catalogue -> analize/
 python -m pytest testai -q
 ```
@@ -62,5 +64,7 @@ Wazuh: load `wazuh/local_rules.xml` into the manager, add `wazuh/agento_konfigur
 | `wazuh/` | Wazuh rules and agent config |
 | `dokumentai/` | specification (LT), project page text, detailed README (LT) |
 | `analize/` | real-data analysis, charts, fingerprint catalogue |
+
+**Phone logs (GnssLogger `.txt`).** Every tool accepts them: `imitatorius.py`, `pedsakas.py`, `analize/anomaliju_paieska.py`, `demo.py`. A phone reports every second and its per-satellite signal strength jumps by several dB (hand, body, weak antenna), so detection uses a phone profile (`TELEFONO_PROFILIS` in `aptikimas.py`): 1 min baseline, median per band, AGC judged per band (interference often hits only L5 or only L1), an event is confirmed when seen in 3 of the last 5 seconds and cleared after 10 quiet seconds, and a stronger L1 alone is not treated as spoofing. Keep the phone still: the site is assumed to be stationary. Enable "Raw" measurements in GnssLogger settings; a dual-frequency phone (L1 + L5, e.g. Pixel) gives far better results.
 
 **Honest limits.** Attacks in the demo are simulated (no radio transmission); signal strengths are real. Station position/clock fields are simulated because RINEX has no PVT solution. Device type is a probabilistic, physics-based label: without AGC or I/Q recordings it cannot be proven. Slow time spoofing and spoofing on all bands at once remain hard; Galileo OSNMA is the next step.

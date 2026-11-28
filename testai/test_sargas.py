@@ -136,3 +136,71 @@ def test_uzstojimas_ne_ataka():
         st.analizuoti(ep(0))
     r = st.analizuoti(ep(10))
     assert r["priezastis"] == "uzstojimas_pagal_kauke"
+
+
+# ---------------------------------------------------------------- telefonas (GnssLogger, 1 s)
+
+def tel_epocha(l1, l5, k, agc_l1=30.0, agc_l5=28.0):
+    pal = []
+    for i in range(10):
+        pal.append({"sistema": "G", "nr": i + 1, "juosta": "1", "stiprumas": l1 + i})
+        pal.append({"sistema": "G", "nr": i + 1, "juosta": "5", "stiprumas": l5 + i})
+    return {"laikas": f"2026-11-28T09:{k // 60:02d}:{k % 60:02d}Z", "palydovai": pal, "padetis": None,
+            "laikrodis": None, "stiprinimas_db": {"G1": agc_l1, "E1": agc_l1, "G5": agc_l5, "E5": agc_l5}}
+
+
+def paruostas_telefonas():
+    st = Stotis("TEL", None, None, 1.0)
+    for k in range(30):
+        st.analizuoti(tel_epocha(35, 25, k))
+    return st
+
+
+def test_telefonas_l5_trukdis_pagal_agc():
+    st = paruostas_telefonas()
+    ivykiai = []
+    for k in range(30, 40):
+        r = st.analizuoti(tel_epocha(35, 20, k, agc_l5=13.0))     # L5 AGC krito 15 dB, L1 nepakito
+        iv = st.patvirtinti(r)
+        if iv:
+            ivykiai.append(iv["nauja"])
+    assert r["rodikliai"]["agc_juostos"] == ["5"]
+    assert ivykiai == ["trukdymas"]
+
+
+def test_telefonas_l1_sustiprejimas_nera_klastojimas():
+    st = paruostas_telefonas()
+    r = st.analizuoti(tel_epocha(41, 26, 30))                    # telefoną pasukus L1 pagerėja labiau nei L5
+    assert "L1_sustiprejo" in r["taisykles"] and r["priezastis"] != "klastojimas"
+
+
+def test_telefonas_pertraukiamas_trukdis_vienas_ivykis():
+    st = paruostas_telefonas()
+    pokyciai = []
+    for k in range(30, 70):
+        agc = 13.0 if k % 3 else 28.0                              # įsijungia ir išsijungia
+        iv = st.patvirtinti(st.analizuoti(tel_epocha(35, 22 if k % 3 else 25, k, agc_l5=agc)))
+        if iv:
+            pokyciai.append(iv["nauja"])
+    assert pokyciai == ["trukdymas"]                               # be "mirksėjimo" tarp trukdymo ir normalu
+
+
+def test_gnsslogger_skaitytuvas(tmp_path):
+    from skaitytuvai import skaityti_faila, telefono_pavadinimas
+    raw = ("# Raw,utcTimeMillis,TimeNanos,FullBiasNanos,BiasNanos,DriftNanosPerSecond,"
+           "HardwareClockDiscontinuityCount,Svid,Cn0DbHz,CarrierFrequencyHz,ConstellationType,AgcDb\n"
+           "# Status,UnixTimeMillis,SignalCount,SignalIndex,ConstellationType,Svid,CarrierFrequencyHz,"
+           "Cn0DbHz,AzimuthDegrees,ElevationDegrees,UsedInFix,HasAlmanacData,HasEphemerisData,BasebandCn0DbHz\n")
+    eil = []
+    for s in range(3):
+        t = 1795857068000 + s * 1000
+        eil.append(f"Raw,{t},{s * 10**9},-1479892263175576796,0.0,0.1,196,5,40.5,1575420000,1,32.5")
+        eil.append(f"Raw,{t},{s * 10**9},-1479892263175576796,0.0,0.1,196,5,30.1,1176450000,1,28.0")
+        eil.append("Status,,2,0,1,5,1575420000,40.5,152.0,62.0,1,1,1,38.9")
+    f = tmp_path / "prie_ktu_gnss_log_2026_11_28_11_11_10.txt"
+    f.write_text(raw + "\n".join(eil) + "\n", encoding="utf-8")
+    info, ep = skaityti_faila(str(f))
+    assert info["kodas"] == "prie_ktu" and info["intervalas_s"] == 1.0
+    assert {p["juosta"] for p in ep[-1]["palydovai"]} == {"1", "5"}
+    assert ep[-1]["palydovai"][0]["aukstis"] == 62.0
+    assert telefono_pavadinimas("gnss_log_2021_12_30_15_32_49.txt") == "TEL-15:32:49"

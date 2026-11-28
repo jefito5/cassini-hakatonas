@@ -2,6 +2,7 @@
 
 Paleidimas (iš projekto aplanko):
     python analize/anomaliju_paieska.py duomenys/*.crx
+    python analize/anomaliju_paieska.py duomenys/gnss_log_*.txt       # telefono (GnssLogger) įrašai
 
 Ką daro:
   1. Per visą parą kiekvienai stočiai paleidžia aptikimą (be tinklo, be atakų).
@@ -14,11 +15,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from aptikimas import Stotis  # noqa: E402
-from skaitytuvai import skaityti_rinex  # noqa: E402
+from skaitytuvai import skaityti_faila  # noqa: E402
 
 
 def analizuoti_faila(kelias):
-    info, epochos = skaityti_rinex(kelias)
+    info, epochos = skaityti_faila(kelias)
     st = Stotis(info["kodas"], info.get("platuma"), info.get("ilguma"), info["intervalas_s"])
     ivykiai, eilute = [], []
     for e in epochos:
@@ -26,7 +27,11 @@ def analizuoti_faila(kelias):
         eilute.append((e["laikas"], r["rodikliai"].get("juostu_pokytis_db", {})))
         iv = st.patvirtinti(r)
         if iv:
-            ivykiai.append((e["laikas"], iv["nauja"], r["taisykles"], r["rodikliai"].get("juostu_pokytis_db")))
+            rod = r["rodikliai"]
+            pokyciai = dict(rod.get("juostu_pokytis_db") or {})
+            if rod.get("agc_juostos"):
+                pokyciai["AGC krito"] = rod["agc_juostos"]
+            ivykiai.append((e["laikas"], iv["nauja"], r["taisykles"], pokyciai))
     return info, epochos, ivykiai, eilute
 
 

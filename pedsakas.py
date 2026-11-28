@@ -8,6 +8,7 @@ Kartu tai veikia kaip grubus spektro analizatorius: matome, kuriuos dažnius tru
 Paleidimas (iš projekto aplanko):
     python pedsakas.py duomenys/*.crx duomenys/*.crx.gz          # visi failai, visos dienos
     python pedsakas.py duomenys/*2026328* --grafikas              # + pėdsakų grafikai
+    python pedsakas.py duomenys/*.txt                             # telefono (GnssLogger) įrašai
 
 Rezultatas:
     analize/pedsaku_baze.csv   – visų įvykių katalogas (pėdsakų bazė)
@@ -22,7 +23,7 @@ from datetime import datetime
 from statistics import mean, median
 
 from aptikimas import Stotis
-from skaitytuvai import _atidaryti_rinex, skaityti_rinex
+from skaitytuvai import SISTEMOS, _atidaryti_rinex, skaityti_faila, yra_gnsslogger
 
 # ---------------------------------------------------------------- dažniai
 
@@ -50,8 +51,39 @@ KRITO_DB = -2.5          # dažnis laikomas paveiktu
 SVEIKAS_DB = -1.0        # dažnis laikomas nepaveiktu
 
 
+def skaityti_daznius_gnsslogger(kelias):
+    """GnssLogger -> {laikas: {(sistema, nr, MHz): stiprumas}}. Telefonas pats rašo kiekvieno signalo dažnį."""
+    from datetime import timezone
+    antraste, epochos = None, {}
+    with open(kelias, encoding="utf-8", errors="replace") as f:
+        for eilute in f:
+            eilute = eilute.strip()
+            if eilute.startswith("# Raw,"):
+                antraste = eilute[2:].split(",")
+                continue
+            if not eilute.startswith("Raw,") or antraste is None:
+                continue
+            r = dict(zip(antraste, eilute.split(",")))
+            try:
+                ms = int(float(r["utcTimeMillis"]))
+                s = SISTEMOS.get(int(r["ConstellationType"]))
+                mhz = round(float(r["CarrierFrequencyHz"]) / 1e6, 3)
+                v = float(r["Cn0DbHz"])
+                nr = int(r["Svid"])
+            except (KeyError, ValueError):
+                continue
+            if not s or v <= 0:
+                continue
+            laikas = datetime.fromtimestamp(round(ms / 1000), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            ep = epochos.setdefault(laikas, {})
+            ep[(s, nr, mhz)] = max(v, ep.get((s, nr, mhz), 0))
+    return epochos
+
+
 def skaityti_daznius(kelias):
-    """RINEX -> {laikas: {(sistema, nr, MHz): stiprumas}} kiekvienam signalui atskirai."""
+    """RINEX arba GnssLogger -> {laikas: {(sistema, nr, MHz): stiprumas}} kiekvienam signalui atskirai."""
+    if yra_gnsslogger(kelias):
+        return skaityti_daznius_gnsslogger(kelias)
     eil = _atidaryti_rinex(kelias).splitlines()
     tipai, glonass, i, cur = {}, {}, 0, None
     while "END OF HEADER" not in eil[i]:
@@ -111,12 +143,26 @@ def _t(laikas):
 
 def isskirti_ivykius(kelias):
     """Paleidžia aptikimą per failą ir sujungia iš eilės einančias neramias epochas į įvykius."""
-    info, epochos = skaityti_rinex(kelias)
+    info, epochos = skaityti_faila(kelias)
     st = Stotis(info["kodas"], info.get("platuma"), info.get("ilguma"), info["intervalas_s"])
-    rez = [(e["laikas"], st.analizuoti(e)) for e in epochos]
+    telefonas = info["intervalas_s"] < 10
+    rez = []
+    for e in epochos:
+        r = st.analizuoti(e)
+        if telefonas:
+            # Telefono pavienės sekundės per triukšmingos: įvykį apibrėžia patvirtinta būsena
+            st.patvirtinti(r)
+            r = dict(r, priezastis=st.busena)
+        rez.append((e["laikas"], r))
+    # Stotyse įvykis baigiasi po 2 ramių epochų (1 min), telefone po 10 ramių sekundžių
+    ramios = 2 if not telefonas else 10
     ivykiai, dabar, tarpas = [], None, 0
     for k, (laikas, r) in enumerate(rez):
         neramu = r["priezastis"] != "normalu"
+        # Telefone patvirtinta būsena pasikeitė (pvz. užstojimas -> trukdymas) – tai jau kitas įvykis
+        if neramu and dabar is not None and telefonas and dabar["epochos"][-1][2]["priezastis"] != r["priezastis"]:
+            ivykiai.append(dabar)
+            dabar = None
         if neramu:
             if dabar is None:
                 dabar = {"pradzia_k": k, "epochos": []}
@@ -124,7 +170,7 @@ def isskirti_ivykius(kelias):
             tarpas = 0
         elif dabar is not None:
             tarpas += 1
-            if tarpas > 2:                       # 2 ramios epochos iš eilės – įvykis baigėsi
+            if tarpas > ramios:                  # kelios ramios epochos iš eilės – įvykis baigėsi
                 ivykiai.append(dabar)
                 dabar = None
     if dabar:
@@ -140,17 +186,21 @@ def _stipriausia(ep):
     return max(ep, key=stiprumas)
 
 
-def daznio_profilis(dazniai, laikai, pradzia_k, piko_laikas):
-    """Kiekvienam dažniui: kiek pakito signalas piko metu, lyginant su 10 epochų prieš įvykį."""
-    pries = [laikai[j] for j in range(max(0, pradzia_k - 12), max(0, pradzia_k - 1))]
+def daznio_profilis(dazniai, laikai, pradzia_k, piko_laikas, pries_epochu=12):
+    """Kiekvienam dažniui: kiek pakito signalas piko metu, lyginant su ramiu laiku prieš įvykį.
+
+    piko_laikas gali būti vienas laikas (stotys) arba sąrašas (telefonas: vidurkis per visą įvykį,
+    nes vienos sekundės telefono matavimas per daug triukšmingas)."""
+    pries = [laikai[j] for j in range(max(0, pradzia_k - pries_epochu), max(0, pradzia_k - 1))]
     baze = defaultdict(list)
     for t in pries:
         for k, v in dazniai.get(t, {}).items():
             baze[k].append(v)
     pokyciai = defaultdict(list)
-    for k, v in dazniai.get(piko_laikas, {}).items():
-        if len(baze.get(k, [])) >= 3:
-            pokyciai[k[2]].append(v - median(baze[k]))
+    for t in ([piko_laikas] if isinstance(piko_laikas, str) else piko_laikas):
+        for k, v in dazniai.get(t, {}).items():
+            if len(baze.get(k, [])) >= 3:
+                pokyciai[k[2]].append(v - median(baze[k]))
     return {mhz: (round(mean(v), 2), len(v)) for mhz, v in sorted(pokyciai.items())}
 
 
@@ -192,6 +242,9 @@ def klasifikuoti(iv):
                      + (f" (plotis ≥ {p['plotis_bent_mhz']} MHz)" if p["plotis_bent_mhz"] >= 1 else ""))
     if p.get("nepaveikti_mhz"):
         kodel.append(f"nepaveikta {min(p['nepaveikti_mhz']):.0f}–{max(p['nepaveikti_mhz']):.0f} MHz dalis")
+    if iv.get("agc_juostos"):
+        kodel.append("telefono AGC rodo papildomą radijo energiją juostoje "
+                     + ", ".join({"1": "L1/E1", "5": "L5/E5a", "2": "L2", "6": "E6", "7": "E5b"}.get(j, j) for j in iv["agc_juostos"]))
     vieta = "vietinis (kitos stotys ramios)" if not kartu else f"kartu su {', '.join(kartu)}"
     kodel.append(vieta)
     kodel.append(f"trukmė {trukme:.0f} s, {'staigi' if iv['staigi'] else 'palaipsnė'} pradžia")
@@ -199,6 +252,27 @@ def klasifikuoti(iv):
     if "klastojimas" in iv["priezastys"]:
         return "klastojimas", "didelė", "signalai sustiprėjo/suvienodėjo arba padėtis/laikas meluoja; " + "; ".join(kodel)
     paveikti = p.get("paveikti_mhz", [])
+    # Telefono AGC tiesiogiai rodo, kurioje juostoje atsirado papildomos radijo energijos.
+    # Tai patikimiau nei signalų stiprumai (telefoną pasukus jie keičiasi keliais dB).
+    agc = iv.get("agc_juostos") or []
+    if iv.get("telefonas") and agc:
+        if "1" not in agc:
+            kas = ("aviacija (DME/TACAN, 960–1215 MHz)" if set(agc) <= {"5", "7"}
+                   else "L juostos radaras (1215–1400 MHz)" if set(agc) <= {"2", "6"}
+                   else "radaras arba aviacija")
+            return f"žemųjų L juostų trukdis: {kas}", "vidutinė", "L1 sveika, AGC krito tik žemesnėje juostoje; " + "; ".join(kodel)
+        if len(agc) == 1:
+            return "L1 trukdys (telefono AGC rodo papildomą energiją)", "vidutinė", "; ".join(kodel)
+        return "plačiajuostis trukdys (AGC krito keliose juostose)", "vidutinė", "; ".join(kodel)
+    # Telefonas, matantis tik L1 sritį: juostų palyginti negalima, todėl trukdį įrodo tik AGC
+    if iv.get("telefonas") and not zemos:
+        if "1" in iv.get("agc_juostos", []):
+            return ("L1 trukdys (telefono AGC rodo papildomą energiją)", "vidutinė",
+                    "telefonas mato tik L1 sritį; " + "; ".join(kodel))
+        if "R9" in taisykles and l1 > KRITO_DB:
+            return "atspindys / užstojimas (dalis palydovų)", "maža", "telefonas mato tik L1 sritį; " + "; ".join(kodel)
+        return ("kliūtis / priėmimo sąlygos (papildomos energijos nėra)", "maža",
+                "telefonas mato tik L1 sritį, AGC nepakito; " + "; ".join(kodel))
     l1_dazniai = {round(m) for m in paveikti if m > 1550}
     zemi_dazniai = {round(m) for m in paveikti if m < 1300}
     sveiki = set(round(m) for m in p.get("nepaveikti_mhz", []))
@@ -227,7 +301,9 @@ def klasifikuoti(iv):
             return (f"L1 trukdytuvas, judantis / transporto priemonėje ({plotis})", "vidutinė",
                     "L1 sritis, viena stotis, trumpai; " + "; ".join(kodel))
         return f"L1 trukdytuvas šalia stoties ({plotis})", "vidutinė", "L1 sritis, viena stotis, ilgai; " + "; ".join(kodel)
-    if zem_dominuoja and len(zemi_dazniai) >= 2:
+    # Telefonas mato tik vieną žemą dažnį (1176 MHz), bet daug palydovų jame
+    zemu_daug = iv.get("telefonas") and any(n >= 3 for m, (d, n) in iv["profilis"].items() if m < 1300 and d <= KRITO_DB)
+    if zem_dominuoja and (len(zemi_dazniai) >= 2 or zemu_daug):
         l5 = s.get("L5/E5", 0)
         auk = min(s.get("E6/B3", 0), s.get("L2/G2", 0))
         if l5 <= KRITO_DB and auk > KRITO_DB:
@@ -270,14 +346,18 @@ def katalogas(failai):
         if not iv:
             continue
         dazniai = skaityti_daznius(kelias)
+        telefonas = info["intervalas_s"] < 10
         for e in iv:
             k, piko_laikas, r = _stipriausia(e["epochos"])
-            prof = daznio_profilis(dazniai, laikai, e["pradzia_k"], piko_laikas)
+            if telefonas:
+                prof = daznio_profilis(dazniai, laikai, e["pradzia_k"], [x[1] for x in e["epochos"]], pries_epochu=60)
+            else:
+                prof = daznio_profilis(dazniai, laikai, e["pradzia_k"], piko_laikas)
             pradzia, pabaiga = e["epochos"][0][1], e["epochos"][-1][1]
             pirma = e["epochos"][0][2]["rodikliai"].get("juostu_pokytis_db", {})
             priezastys = {x[2]["priezastis"] for x in e["epochos"]}
-            if priezastys == {"atspindys_ar_uzstojimas"} and len(e["epochos"]) < 2:
-                continue                         # vienos epochos svyravimas – triukšmas, ne įvykis
+            if priezastys == {"atspindys_ar_uzstojimas"} and len(e["epochos"]) < (2 if not telefonas else 5):
+                continue                         # trumpas svyravimas – triukšmas, ne įvykis
             ivykiai.append({
                 "stotis": info["kodas"], "lat": info.get("platuma"), "lon": info.get("ilguma"), "pradzia": pradzia, "pabaiga": pabaiga, "piko_laikas": piko_laikas,
                 "trukme_s": _t(pabaiga) - _t(pradzia) + info["intervalas_s"],
@@ -285,7 +365,9 @@ def katalogas(failai):
                 "priezastys": sorted({x[2]["priezastis"] for x in e["epochos"]}),
                 "taisykles": sorted({t for x in e["epochos"] for t in x[2]["taisykles"]}),
                 "prarasta": max(x[2]["rodikliai"].get("prarasta_palydovu_dalis", 0) for x in e["epochos"]),
-                "profilis": prof, "pedsakas": apibudinti(prof),
+                "profilis": prof, "pedsakas": apibudinti(prof), "telefonas": telefonas,
+                "agc_juostos": sorted({j for x in e["epochos"] if x[2]["priezastis"] == "trukdymas"
+                                       for j in x[2]["rodikliai"].get("agc_juostos", [])}),
             })
         print(f"  {info['kodas']} {laikai[0][:10]}: {len(iv)} įvykiai", file=sys.stderr)
     # Erdvinis pėdsakas: kurios kitos stotys (iki 400 km) turėjo įvykį tuo pačiu metu (±60 s)
