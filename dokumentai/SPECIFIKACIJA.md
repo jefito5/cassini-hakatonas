@@ -35,12 +35,33 @@ Nuokrypis = dabartinis stiprumas − mediana. Juostos pokytis = visų palydovų 
 | R1 | visų juostų signalų kritimas, ≥ 60 % signalų krito ≥ 2 dB | L1 ir kita juosta ≤ −3 dB |
 | R2 | L1 signalai įtartinai vienodi ir stiprūs | sklaida tarp palydovų < 1,5 dB ir L1 ≥ +3 dB |
 | R3 | stovinti stotis „pajudėjo“ | > 30 m nuo žinomos vietos |
-| R6 | laikrodis nušoko nuo prognozės (ankstesnis + drift × laikas) | > 1 000 ns |
-| R7 | stiprinimas (AGC) krito daugumoje sistemų ir juostų | ≤ −3 dB |
-| **R8** | **L1 pokytis skiriasi nuo kitos juostos (L5 → E5b → L2) pokyčio** | **≥ 3 dB** |
+| R6 | laikrodis nušoko nuo prognozės. Telefonas: laikrodžio laukas. Stotis: pseudoatstumo − geometrinio atstumo (iš orbitų) pokyčio mediana, 1 ms imtuvo korekcijos atmetamos | telefonas > 5 µs; stotis > 300 m (1 µs) arba > 60 m dvi epochas iš eilės (lėtas „tempimas“) |
+| R7 | stiprinimas (AGC) krito, vertinama kiekvienai juostai atskirai | telefonas ≤ −4 dB |
+| **R8** | **L1 pokytis skiriasi nuo kitos juostos (L5 → E5b → L2) pokyčio, o kita juosta sveika** | **≥ 3 dB; kita juosta > −1,5 dB** |
 | R9 | ≥ 20 % palydovų svyruoja ≥ 4 dB, o vidurkis beveik nekinta | — |
 | R11 | ≥ 70 % kritusių palydovų yra už kliūties pagal dangaus kaukę (arba < 10° virš horizonto) | reikia palydovų krypčių (telefone iš Status įrašų) |
+| R12 | L1 praranda sekimą (fazės šuolio žymė arba L1 fazė dingo, o L2/L5 liko), kitos juostos ne | ≥ 30 % palydovų L1, ≤ 10 % kitose |
+| R13 | jonosferos scintiliacija: ROTI (TEC kitimo greičio sklaida per 5 min, iš L1−L2/L5 fazių) | mediana ≥ 0,4 TECU/min |
+| R14 | tas pats neįprastas signalas buvo ir vakar, kai palydovai buvo toje pačioje vietoje (siderinė para, −236 s) | ≥ 70 % palydovų skiriasi ≤ 2 dB |
+| R15 | L1 sritis krito ≥ 2 sistemose (GPS, Galileo, GLONASS, BeiDou – 1561, 1575, 1602 MHz), kita juosta sveika | sistemos L1 mediana ≤ −2 dB |
+| R16 | 1575 MHz dažnyje krito tik GPS arba tik Galileo – tai ne radijo trukdys (tik stotims) | viena ≤ −3 dB, kita > −1 dB |
+| R17 | pseudoatstumo ir fazės skirtumas šoktelėjo daugeliui palydovų (sekimo klaidos) | ≥ 30 % palydovų > 10 m |
+| R18 | telefonas juda (greitis iš Fix) – vaikščiojimas nėra klastojimas; tada R3 tikrina tik neįmanomą šuolį | ≥ 0,7 m/s |
+| R19 | telefono padėtį pateikė programa (Android MockLocation) | — |
 | L1↑ | L1 sustiprėjo (gamta to negali) | ≥ +3 dB |
+
+Palydovai žemiau 10° į juostų vidurkius nededami. Stotims palydovų kryptys skaičiuojamos iš tos dienos navigacijos
+failo (`BRDC00GOP_..._MN.rnx.gz`, `orbitos.py`), telefonui imamos iš GnssLogger `Status` įrašų.
+GPS P(Y) signalai (`S2W` ir pan.) nenaudojami: jie sekami L1 pagalba ir per L1 trukdį krenta kartu su L1.
+
+### Naujų rodiklių pagrindimas (7 stotys, 9 paros, įskaitant G4 audras 2025-11-11 ir 2026-01-19)
+
+| Rodiklis | Ramu | G4 audra | Trukdžio metu |
+|---|---|---|---|
+| ROTI mediana | ~0,05 TECU/min | iki 1,8 | – |
+| Stoties laikrodžio pokyčio nuokrypis | ≤ 25 m | ≤ 25 m | – |
+| L1 sekimo praradimas | ≤ 14 % (99 proc.) | ≤ 14 % | 20–55 % (trukdžio pabaigoje) |
+| Kiek sistemų L1 krito ≥ 2 dB | 0–1 | 0–1 | 3–4 (visi SWKI įvykiai) |
 
 ### Slenksčių pagrindimas (tikri duomenys, visa para, ~20 000 epochų)
 
@@ -58,27 +79,39 @@ Slenkstis 3 dB yra **8–16 kartų didesnis už triukšmą** ir didesnis už did
 
 Pastaba: absoliutus E1−E5a skirtumas priklauso nuo imtuvo (REDZ −0,6 dB, RIGA +1,9 dB), todėl lyginami **pokyčiai nuo kiekvienos stoties bazės**, o ne absoliutūs skirtumai.
 
-## 4. Priežasties nustatymas (sprendimo medis)
+## 4. Priežasties nustatymas (pasitikėjimo balas)
 
 ```
-1. Yra R2, R3, R6 arba L1↑ (gamtai neįmanomi požymiai)   -> KLASTOJIMAS (13)
-2. Yra R7 arba R8 (atėjo energijos / nukentėjo tik L1)    -> TRUKDYMAS (10)
-3. Yra R1 (visos juostos krito panašiai):
+1. Yra R2, R3, R6, R19 arba L1↑ (telefone L1↑ vienas neskaičiuojamas)  -> KLASTOJIMAS (13)
+2. Trukdymo balas (0–100):
+     už:    R7 +50, R8 +40, R15 +30, R12 +25, R17 +10;
+            kita juosta visai sveika (> −1 dB) +10, L1 − kita ≥ 4,5 dB +10, krito ≥ 3 sistemos +20
+     prieš: R13 −40, R16 −40, R11 −40, R14 −30, R1 −20 (tik jei yra kelios juostos), R18 −20;
+            visų juostų įvykio „uodega“ (R1 per paskutines 4 epochas, nėra R7/R8) −40
+   balas ≥ 50                                                       -> TRUKDYMAS (10)
+   balas ≥ 60 – stiprus, patvirtinamas per vieną epochą
+3. R16 -> sistemos anomalija; R11 -> užstojimas pagal kaukę;
+   R13 + neramu -> jonosferos trikdis; R14 + neramu -> atspindys kartojasi     (visi 3)
+4. Yra R1 (visos juostos krito panašiai):
      staigu (L1 ≤ −5 dB, prieš tai normalu) arba dingo ≥ 30 % palydovų -> įrangos gedimas (3)
      kitu atveju (palaipsniui)                                          -> sniegas / apledėjimas (3)
-4. Yra R11 (silpni tik palydovai už pastatų / reljefo)       -> užstojimas pagal dangaus kaukę (3)
 5. Yra R9                                                  -> atspindys / užstojimas (3)
 ```
 
-Patvirtinimas: stotyse (kas 30 s) stiprus įvykis iš karto, silpnas po 2 epochų; telefone (kas 1 s) po 3 sekundžių.
-Įspėjimas rašomas tik **pasikeitus būsenai**, kad SIEM nebūtų užtvindyta.
+Balas įrašomas į kiekvieną Wazuh įspėjimą (laukas `pasitikejimas`).
+
+Patvirtinimas: stotyse (kas 30 s) stiprus įvykis iš karto, silpnas po 2 epochų; telefone (kas 1 s) 3 iš 5 sekundžių.
+Įspėjimas rašomas tik **pasikeitus būsenai**, kad SIEM nebūtų užtvindyta. **Vienas fizinis įvykis = vienas
+pranešimas**: jei įvykio viduje natūrali priežastis keičiasi (gedimas → atspindys → gedimas), naujo pranešimo nėra;
+naujas siunčiamas tik įvykiui tapus pavojingesniam (pvz. natūralus → trukdymas) arba pasibaigus.
 
 ## 5. Kelių stočių koreliacija
 
 - **Regioninis trukdymas** (12): ≥ 2 stotys trukdymo arba klastojimo būsenoje vienu metu.
 - **Šaltinio vieta** (≥ 3 paveiktos stotys): modelis `kritimas = P − 20·log10(atstumas)`. Tinklelyje (0,05° žingsniu) ieškomas taškas, geriausiai paaiškinantis kritimus. Nepaveiktos stotys irgi naudojamos: šaltinis negali būti arti jų.
 - **Klastotojo tikslas**: kiekvienos klastojamos stoties melaginga padėtis juda tiese link to paties taško. Tiesių sankirta (mažiausių kvadratų metodu) = taškas, į kurį tempiama.
-- **Kosminiai orai** (5): ≥ 60 % stočių vienu metu natūraliame visų juostų kritime. Jei NOAA Kp ≥ 5, tai geomagnetinė audra, ne ataka.
+- **Kosminiai orai** (5): ≥ 60 % stočių vienu metu natūraliame visų juostų kritime arba jonosferos trikdyje (R13). Jei NOAA Kp ≥ 5, tai geomagnetinė audra, ne ataka.
+- **Palydovo gedimas** (3): tas pats palydovas (aukščiau 15°) vienu metu krito ≥ 6 dB ≥ 3 stotyse, o tose stotyse kiti palydovai sveiki. Trukdytuvas žemėje paveiktų visus palydovus vienoje vietoje, o ne vieną palydovą visur.
 
 ## 6. Laikas iki tikslumo praradimo
 
@@ -122,12 +155,27 @@ Aliarmai (lygis ≥ 10) kilo tik dėl dviejų SWKI įvykių; kitose 6 stotyse pe
 
 1 epocha = 30 s stoties duomenų. Su 1 s duomenimis (telefonas arba didelės raiškos stočių srautas) aptikimas trunka 1–3 sekundes.
 
+### Visos taisyklės, tikri duomenys (`analize/stociu_taisykles.py`)
+
+7 stotys × 9 paros (2026-11-21–25, G4 audros 2025-11-11/12 ir 2026-01-19/20, iš viso 63 stoties paros):
+- **20 trukdymo aliarmų.** 17 sutampa su `pedsakas.py` kataloge esančiais L1 trukdytuvais (SWKI, RIGA, DLKS, VLNS),
+  įskaitant 30 s SWKI 2026-11-24 11:08 ir VLNS 2025-11-12 22:05, kuriuos ankstesnė taisyklių versija praleido.
+  3 nauji: RIGA 2026-11-22 00:12 ir 17:26 (siauras trukdis tik 1575 MHz – GPS ir Galileo −7 dB, GLONASS ir BeiDou
+  sveiki; gamta taip neveikia, tikėtina vietinė elektronika) ir SWKI 2026-01-20 10:15 (silpnas, tarp dviejų žinomų).
+- **0 aliarmų dėl audrų**: per G4 audras aliarmai kilo tik dėl tų pačių trukdytuvų, kuriuos rodo pėdsakų katalogas.
+- REDZ 2026-11-23 11:21 (7,5 min visų juostų kritimas) – vienas įvykis „įrangos gedimas“, ne 4 pranešimai su klaidingu trukdymu.
+
+Telefonai (8 GnssLogger įrašai): 5 aliarmai – 4 Pixel 8 L5 trukdžiai pagal AGC (2026-11-27 15:43–15:49 vietos laiku)
+ir Pabaigoj_suprasteja 08:37 (L1 AGC ir signalas krito kartu). Einant įrašas (vaikščiojimas) klastojimo nebekelia.
+
 ## 9. Ribos ir kiti žingsniai
 
 - Galileo **OSNMA** autentifikacija (kriptografinis patvirtinimas): reikia navigacijos pranešimų (GnssLogger „Nav“ įrašai, OSNMAlib).
-- Lėtas laiko klastojimas (< 1 µs per epochą) R6 nepagaunamas. Reikia lyginti su nepriklausomu laiku (PTP / NTP iš FTMC, UTC(LT)).
+- Lėtas laiko klastojimas: stotyse R6 pagauna laiko eigos pakeitimą > 60 m (0,2 µs) per 30 s; dar lėtesniam reikia lyginti su nepriklausomu laiku (PTP / NTP iš FTMC, UTC(LT)).
+- GLONASS ir BeiDou palydovų kryptys neskaičiuojamos (GLONASS orbitai reikia skaitinio integravimo), todėl jiems neveikia žemų palydovų atmetimas ir palydovo gedimo patikra.
+- Siderinė bazė (R14) veikia analizėje, kai yra ir vakarykštės paros failas; gyvame Sarge jos dar nėra.
 - Klastojimas visose juostose vienu metu: R8 nebeveiktų, lieka R2, R3, R6 ir koreliacija.
-- Stotims tikri padėties ir laikrodžio sprendiniai (PVT iš pseudoatstumų) – kitas žingsnis.
+- Stotims pilnas padėties sprendinys (PVT iš pseudoatstumų) R3 taisyklei – kitas žingsnis (laikrodis jau skaičiuojamas).
 - Paveiktų gyventojų skaičius: Registrų centro 500×500 m gardelės (geoportal.lt).
 
 ## 10. Trukdžio pėdsakas (`pedsakas.py`)

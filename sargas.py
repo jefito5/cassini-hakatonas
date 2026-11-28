@@ -18,7 +18,7 @@ import time
 import urllib.request
 from datetime import datetime, timezone
 
-from aptikimas import Stotis
+from aptikimas import Stotis, palydovu_gedimai
 from bendra import JUOSTU_PAVADINIMAI, KARALIAUCIUS, atstumas_km, patikrinti, skaityti_stotis
 from dangaus_kauke import skaityti_kaukes
 from pedsakas import greitas_pedsakas
@@ -126,6 +126,7 @@ class Sargas:
         self.isvestis = isvestis
         self.kp = kp
         self.atmesta = 0
+        self.palydovu_gedimai = {}         # palydovas -> kada paskutinį kartą pranešta (kad nekartotume)
 
     # ------------------------------------------------------------ įspėjimų rašymas
 
@@ -155,6 +156,7 @@ class Sargas:
     def _stoties_ispejimas(self, st, r, iv):
         p, rod = iv["nauja"], r["rodikliai"]
         bendra = {"duomenu_laikas": r["duomenu_laikas"], "epocha": r.get("epocha"), "taisykles": r["taisykles"],
+                  "pasitikejimas": r.get("pasitikejimas", 0),
                   "juostu_pokytis_db": rod.get("juostu_pokytis_db"), "priezastis": p,
                   "pedsakas": greitas_pedsakas(rod.get("juostu_pokytis_db") or {})}
         if p == "normalu":
@@ -173,10 +175,15 @@ class Sargas:
                 kur = "papildoma radijo energija juostoje " + ", ".join(JUOSTU_PAVADINIMAI.get(j, j) for j in rod["agc_juostos"])
             elif rod.get("nukentejo") == "zemesnes_juostos":
                 kur = "nukentėjo žemesnės juostos, L1 sveika"
+            elif rod.get("krito_sistemu", 0) >= 2:
+                kur = (f"L1 sritis krito {rod['krito_sistemu']} sistemose vienu metu "
+                       f"({', '.join(sorted(rod.get('sistemu_l1_pokytis_db', {})))}), L2/L5 sveikos")
             else:
                 kur = "L1 nukentėjo kitaip nei kitos juostos"
+            if "R12" in r["taisykles"]:
+                kur += "; L1 praranda sekimą"
             self.ispeti("trukdymas", 10, st.kodas,
-                        f"TRUKDYMAS: {kur} ({', '.join(r['taisykles'])}). "
+                        f"TRUKDYMAS (pasitikėjimas {r.get('pasitikejimas', 0)}/100): {kur} ({', '.join(r['taisykles'])}). "
                         f"Generatorius {gen}: tikslumas išliks ~{iki} min.",
                         laikas_iki_gedimo_min=iki, generatorius=gen, agc_juostos=rod.get("agc_juostos"), **bendra)
         else:
@@ -230,7 +237,8 @@ class Sargas:
             self.regionas = frozenset()
 
         # Kosminiai orai: dauguma stočių vienu metu, visos juostos, be L1 išskirtinumo
-        nat = {k for k in aktyvios if self.stotys[k].busena in ("sniegas_ar_apledejimas", "irangos_gedimas")}
+        nat = {k for k in aktyvios if self.stotys[k].busena in ("sniegas_ar_apledejimas", "irangos_gedimas",
+                                                                 "jonosferos_trikdis")}
         if len(nat) >= 0.6 * len(aktyvios) and not self.kosminiai_orai:
             self.kosminiai_orai = True
             kp = self.kp.gauti()
@@ -244,6 +252,14 @@ class Sargas:
                             "bet verta patikrinti.", stotys=sorted(nat), kp=kp, duomenu_laikas=dl, epocha=ep)
         elif len(nat) < 0.3 * len(aktyvios):
             self.kosminiai_orai = False
+
+        # Palydovo gedimas: tas pats palydovas vienu metu krito ≥ 3 stotyse, kitos stotys ramios -> ne ataka
+        for sp, stotys in palydovu_gedimai([v[1] for v in aktyvios.values()]).items():
+            if dabar - self.palydovu_gedimai.get(sp, 0) > 600:
+                self.palydovu_gedimai[sp] = dabar
+                self.ispeti("palydovo_gedimas", 3, "REGIONAS",
+                            f"Palydovo {sp} signalas krito {len(stotys)} stotyse vienu metu ({', '.join(stotys)}) – "
+                            "palydovo problema, ne trukdymas", palydovas=sp, stotys=stotys, duomenu_laikas=dl, epocha=ep)
 
     # ------------------------------------------------------------ tinklas
 

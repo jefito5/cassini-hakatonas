@@ -18,7 +18,7 @@ Station RINEX files (EUREF / LatPos / ASG-EUPOS / LitPOS) ─┐
 Phone GnssLogger log or live stream (adb)                  ─┼─> imitatorius.py (one per site, HMAC-signed JSON)
                                                             ▼
                                      TCP 7000 ──> sargas.py
-                                     1. detection rules R1–R11
+                                     1. detection rules R1–R19 + confidence score
                                      2. cause: spoofing / jamming / obstruction (sky mask) / multipath / snow / equipment / space weather
                                      3. network correlation: regional attack, jammer location, spoofer target point
                                      4. time until a tower loses 5G-grade timing (oscillator holdover)
@@ -53,7 +53,9 @@ Wazuh: load `wazuh/local_rules.xml` into the manager, add `wazuh/agento_konfigur
 | File | Purpose |
 |---|---|
 | `skaitytuvai.py` | RINEX and GnssLogger readers -> uniform epochs (incl. satellite azimuth/elevation) |
-| `aptikimas.py` | per-site rules R1–R11 and cause classification |
+| `aptikimas.py` | per-site rules R1–R19, confidence score (0–100) and cause classification |
+| `orbitos.py` | satellite azimuth/elevation/range from broadcast ephemeris (GPS, Galileo) |
+| `analize/stociu_taisykles.py` | all rules on station and phone files offline: what would be sent to Wazuh |
 | `dangaus_kauke.py`, `konfig/dangaus_kaukes.json` | per-site sky mask (buildings / terrain) |
 | `sargas.py` | TCP server, correlation, source location, Wazuh alerts |
 | `imitatorius.py` | site imitator: replays real data, injects simulated attacks and natural disturbances |

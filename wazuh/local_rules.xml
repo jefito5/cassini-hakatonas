@@ -19,15 +19,15 @@
   <!-- Kosminiai orai / platus natūralus trikdis: informacija, ne ataka -->
   <rule id="100101" level="5">
     <if_sid>100100</if_sid>
-    <field name="tipas" type="pcre2">^(kosminiai_orai|platus_naturalus_trikdis)$</field>
-    <description>GNSS Sargas: platus natūralus trikdis (kosminiai orai) – ne ataka</description>
+    <field name="tipas" type="pcre2">^(kosminiai_orai|platus_naturalus_trikdis|palydovo_gedimas)$</field>
+    <description>GNSS Sargas: platus natūralus trikdis (kosminiai orai, palydovo gedimas) – ne ataka</description>
   </rule>
 
   <!-- Trukdymas vienoje stotyje -->
   <rule id="100102" level="10">
     <if_sid>100100</if_sid>
     <field name="tipas">^trukdymas$</field>
-    <description>GNSS Sargas: TRUKDYMAS stotyje $(stotis), tikslumas išliks ~$(laikas_iki_gedimo_min) min</description>
+    <description>GNSS Sargas: TRUKDYMAS stotyje $(stotis) (pasitikėjimas $(pasitikejimas)/100), tikslumas išliks ~$(laikas_iki_gedimo_min) min</description>
     <group>gnss_trukdymas,</group>
   </rule>
 

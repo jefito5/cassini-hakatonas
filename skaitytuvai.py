@@ -11,6 +11,7 @@ Viena epocha = {
 }
 """
 import gzip
+import re
 import os
 from datetime import datetime, timezone
 
@@ -32,10 +33,20 @@ def _atidaryti_rinex(kelias):
     return duomenys.decode(errors="replace")
 
 
-def skaityti_rinex(kelias):
-    """Skaito RINEX 3 stebėjimų failą. Naudojami tik signalo stiprumai (S stebėjimai).
+# Kurioms sistemoms ir juostoms skaitome ne tik stiprumą (S), bet ir fazę (L), pseudoatstumą (C),
+# Doplerio poslinkį (D) ir sekimo praradimo žymę. Užtenka GPS ir Galileo: jų dažniai žinomi be kanalų lentelės.
+PILNI_MATAVIMAI = {"G": ("1", "2", "5"), "E": ("1", "5")}
 
-    Grąžina (informacija, epochos). Informacijoje: kodas, platuma, ilguma, imtuvas, intervalas_s.
+
+def skaityti_rinex(kelias, kryptys=True):
+    """Skaito RINEX 3 stebėjimų failą.
+
+    Kiekvienam palydovui ir juostai: stiprumas (S). GPS ir Galileo papildomai: "faze" (ciklai),
+    "pseudo" (m), "doppler" (Hz), "lli" (True – imtuvas pranešė apie sekimo praradimą / fazės šuolį).
+    Jei šalia yra tos dienos navigacijos failas (BRDC..._MN.rnx.gz), GPS ir Galileo palydovams
+    pridedamas "azimutas" ir "aukstis".
+
+    Grąžina (informacija, epochos). Informacijoje: kodas, platuma, ilguma, xyz, imtuvas, intervalas_s.
     """
     eilutes = _atidaryti_rinex(kelias).splitlines()
     tipai, info, i, dabartine = {}, {}, 0, None
@@ -56,9 +67,26 @@ def skaityti_rinex(kelias):
             info["intervalas_s"] = float(l[:10])
         elif zyme == "APPROX POSITION XYZ":
             x, y, z = map(float, l[:42].split())
+            info["xyz"] = (x, y, z)
             info["platuma"], info["ilguma"], _ = ecef_i_geo(x, y, z)
         i += 1
     info.setdefault("intervalas_s", 30.0)
+
+    # Kiekvienai sistemai iš anksto: kurie stulpeliai ką reiškia -> (k, tipas, juosta, signalo atributas)
+    stulpeliai = {}
+    for sist, kodai in tipai.items():
+        sar = []
+        for k, kodas in enumerate(kodai):
+            juosta = juosta_is_rinex(sist, kodas)
+            if juosta is None:
+                continue
+            # GPS P(Y) signalai (W, P, Y, D) sekami "pusiau be kodo" L1 pagalba: per L1 trukdį jie krenta
+            # kartu su L1, ir trukdis atrodytų kaip visų juostų kritimas (gamta). Jų nenaudojame.
+            if sist == "G" and kodas[2:3] in ("W", "P", "Y", "D"):
+                continue
+            if kodas[0] == "S" or (kodas[0] in "LCD" and juosta in PILNI_MATAVIMAI.get(sist, ())):
+                sar.append((k, kodas[0], juosta, kodas[1:]))
+        stulpeliai[sist] = sar
 
     epochos, epocha, praleisti = [], None, 0
     for l in eilutes[i + 1:]:
@@ -78,27 +106,50 @@ def skaityti_rinex(kelias):
             continue
         if epocha is None or len(l) < 3 or not l[1:3].strip().isdigit():
             continue
-        sistema = l[0]
-        for k, kodas in enumerate(tipai.get(sistema, [])):
-            if kodas[0] != "S":
-                continue
-            juosta = juosta_is_rinex(sistema, kodas)
-            if juosta is None:
-                continue
+        sistema, nr = l[0], int(l[1:3])
+        signalai = {}                     # (juosta, atributas) -> {"S":.., "L":.., "lli":..}
+        for k, tipas, juosta, atributas in stulpeliai.get(sistema, ()):
+            laukas = l[3 + 16 * k: 3 + 16 * k + 16]
             try:
-                v = float(l[3 + 16 * k: 3 + 16 * k + 14])
+                v = float(laukas[:14])
             except ValueError:
                 continue
-            raktas = (sistema, int(l[1:3]), juosta)
-            # Jei ta pati juosta turi kelis signalus (pvz. S1C ir S1L), imame stipresnį
-            epocha["palydovai"][raktas] = max(v, epocha["palydovai"].get(raktas, 0))
+            irasas = signalai.setdefault((juosta, atributas), {})
+            irasas[tipas] = v
+            if tipas == "L" and len(laukas) > 14 and laukas[14].isdigit():
+                irasas["lli"] = bool(int(laukas[14]) & 1)
+        # Kiekvienai juostai – stipriausias signalas (pvz. iš S1C ir S1L), jo fazė, kodas, Dopleris
+        geriausi = {}
+        for (juosta, atributas), irasas in signalai.items():
+            if "S" not in irasas:
+                continue
+            esamas = geriausi.get(juosta)
+            if esamas is None or irasas["S"] > esamas["S"]:
+                geriausi[juosta] = irasas
+        for juosta, irasas in geriausi.items():
+            p = {"stiprumas": round(irasas["S"], 2)}
+            if "L" in irasas:
+                p["faze"] = irasas["L"]
+                p["lli"] = irasas.get("lli", False)
+            if "C" in irasas:
+                p["pseudo"] = irasas["C"]
+            if "D" in irasas:
+                p["doppler"] = irasas["D"]
+            epocha["palydovai"][(sistema, nr, juosta)] = p
 
     for e in epochos:
-        e["palydovai"] = [{"sistema": s, "nr": n, "juosta": j, "stiprumas": round(v, 2)}
+        e["palydovai"] = [dict({"sistema": s, "nr": n, "juosta": j}, **v)
                           for (s, n, j), v in sorted(e["palydovai"].items())]
         e["padetis"] = None
         e["laikrodis"] = None
         e["stiprinimas_db"] = None
+
+    if kryptys and info.get("xyz"):
+        from orbitos import prideti_kryptis, rasti_navigacija
+        nav = rasti_navigacija(kelias)
+        if nav:
+            info["kryptys_is"] = os.path.basename(nav)
+            prideti_kryptis(epochos, info["xyz"], info["platuma"], info["ilguma"], nav)
     return info, epochos
 
 
@@ -227,7 +278,11 @@ def gnsslogger_epochos(eiluciu_srautas):
             if irasas.get("Provider", "").upper() != "GPS":
                 continue
             try:
-                padetis = {"lat": float(irasas["LatitudeDegrees"]), "lon": float(irasas["LongitudeDegrees"])}
+                padetis = {"lat": float(irasas["LatitudeDegrees"]), "lon": float(irasas["LongitudeDegrees"]),
+                           # greitis – judančio telefono neprilyginti "pajudėjusiai" stočiai (R3)
+                           "greitis": _skaicius(irasas, "SpeedMps"),
+                           # Android "MockLocation": padėtį pateikė programa, ne palydovinis imtuvas
+                           "netikra": irasas.get("MockLocation", "0").strip() in ("1", "true", "True")}
             except (KeyError, ValueError):
                 pass
 
@@ -243,10 +298,12 @@ def telefono_pavadinimas(kelias):
     'prie_ktu_gnss_log_2026_11_28_11_11_10.txt' -> 'prie_ktu'   (jei prieš 'gnss_log' yra jūsų užrašas)
     """
     vardas = os.path.basename(kelias)
-    if vardas.endswith(".txt"):
+    if vardas.lower().endswith(".txt"):
         vardas = vardas[:-4]
-    if "gnss_log" in vardas:
-        priesdelis, _, likusi = vardas.partition("gnss_log")
+    vardas = re.sub(r"\s*\(\d+\)$", "", vardas)        # naršyklės priedas: "...(1)"
+    i = vardas.lower().find("gnss_log")                # "Einant_Gnss_log_..." taip pat tinka
+    if i >= 0:
+        priesdelis, likusi = vardas[:i], vardas[i + len("gnss_log"):]
         priesdelis = priesdelis.strip("_- ")
         if priesdelis:
             return priesdelis

@@ -17,7 +17,7 @@ Telefono GnssLogger įrašas arba gyvas srautas (adb)        ─┼─> imitator
                                      TCP 7000, viena JSON eilutė per epochą
                                                             ▼
                                      sargas.py
-                                     1. aptikimas (taisyklės R1–R9)
+                                     1. aptikimas (taisyklės R1–R19, pasitikėjimo balas)
                                      2. priežastis: klastojimas / trukdymas / sniegas / atspindys / įranga
                                      3. kelių stočių koreliacija: regioninė ataka, šaltinio vieta,
                                         klastotojo "tempimo" taškas, kosminiai orai
@@ -95,7 +95,9 @@ atpažįsta tik iš AGC.
 | `dangaus_kauke.py` | dangaus kaukė: kur dangų užstoja pastatai ir reljefas (taisyklė R11) |
 | `bendra.py` | atstumai, juostų grupės, HMAC parašai, stočių konfigūracija |
 | `skaitytuvai.py` | RINEX (.crx/.rnx) ir GnssLogger skaitymas į vienodas epochas |
-| `aptikimas.py` | taisyklės R1–R9 ir priežasties nustatymas vienai stočiai |
+| `aptikimas.py` | taisyklės R1–R19, pasitikėjimo balas ir priežasties nustatymas vienai stočiai |
+| `orbitos.py` | palydovų kryptys ir atstumai iš navigacijos failo (GPS, Galileo) |
+| `analize/stociu_taisykles.py` | visų taisyklių patikra stočių ir telefonų failams: kas būtų nusiųsta į Wazuh |
 | `sargas.py` | TCP serveris, koreliacija, šaltinio vieta, įspėjimai |
 | `imitatorius.py` | stoties / bokšto imitatorius su atakų ir gamtos įvykių modeliais |
 | `demo.py` | visa grandinė + aptikimo laiko ataskaita |

@@ -18,6 +18,8 @@ import urllib.request
 from datetime import date, timedelta
 
 ARCHYVAS = "https://epncb.oma.be/pub/RINEX/{metai}/{diena:03d}/"
+NAV_ARCHYVAS = "https://epncb.oma.be/pub/RINEX/BRDC/{metai}/"
+NAVIGACIJA = "BRDC00GOP_R_{metai}{diena:03d}0000_01D_MN.rnx.gz"     # visų sistemų efemeridės parai
 STOTYS = ["VLNS", "VAIN", "SWKI", "DLKS", "LAMA", "REDZ", "RIGA"]
 SALYS = ("LTU", "LVA", "EST", "POL", "FIN")
 
@@ -99,6 +101,12 @@ def main():
                     print(f"   klaida {f}: {klaida}")
         if not arg.visos and norimos - rasta:
             print("   nėra šią dieną:", ", ".join(sorted(norimos - rasta)))
+        # Navigacijos (efemeridžių) failas: iš jo skaičiuojamos palydovų kryptys (azimutas, aukštis)
+        nav = NAVIGACIJA.format(metai=metai, diena=diena)
+        try:
+            parsisiusti(NAV_ARCHYVAS.format(metai=metai) + nav, os.path.join(arg.aplankas, nav))
+        except Exception as klaida:
+            print(f"   navigacijos failo nepavyko gauti ({klaida}) – palydovų kryptys nebus skaičiuojamos")
 
 
 if __name__ == "__main__":
