@@ -5,6 +5,8 @@
     python demo.py --telefonas duomenys/gnss_log_2021_12_30_15_32_49.txt   # konkretus telefono įrašas
     python demo.py --be-telefono       # tik stotys
     python demo.py --skydelis          # kartu atidaro skydelį naršyklėje (http://127.0.0.1:8080)
+    python demo.py --tikri --skydelis  # TIK tikri duomenys, be jokių imituotų įvykių
+    python demo.py --tikri --diena 2026329 --nuo 14:30:00 --epochu 480 --skydelis   # pasirinkta diena ir langas
 
 Telefono įrašai (GnssLogger .txt) duomenys/ aplanke randami automatiškai: visi failai, kurių pavadinime
 yra "gnss_log" (pvz. gnss_log_2021_12_30_15_32_49.txt arba prie_ktu_gnss_log_....txt).
@@ -47,10 +49,16 @@ def main():
     a.add_argument("--telefonu-scenarijus", action="store_true",
                    help="imituotus įvykius taikyti ir telefonams (pagal nutylėjimą telefonai grojami be jų – tik tikri įrašai)")
     a.add_argument("--prievadas", type=int, default=8080, help="skydelio prievadas")
+    a.add_argument("--tikri", action="store_true", help="tik tikri duomenys: jokių imituotų įvykių, jokio Kp keitimo")
+    a.add_argument("--diena", default=None, help="kurios dienos stočių failai, pvz. 2026329 (numatyta – scenarijaus)")
+    a.add_argument("--nuo", default=None, help="nuo kurio laiko groti, pvz. 14:30:00 UTC (numatyta – scenarijaus)")
     arg = a.parse_args()
 
     sc = json.load(open(SCENARIJUS, encoding="utf-8"))
+    if arg.tikri:
+        sc["ivykiai"], sc["tikri_ivykiai"] = [], []
     epochu = arg.epochu or sc["epochu"]
+    nuo = arg.nuo or sc["pradzios_laikas"]
     for f in (ISPEJIMAI, TIESA):
         if os.path.exists(f):
             os.remove(f)
@@ -64,13 +72,13 @@ def main():
         time.sleep(2)                                      # kad naršyklė spėtų atsidaryti iki pirmų įvykių
     time.sleep(1.5)
     t0 = time.time() + 4                                   # bendras startas visiems imitatoriams
-    diena = sc.get("diena", "2026328")          # tik scenarijaus dienos failai (gali būti ir kitų dienų)
+    diena = arg.diena or sc.get("diena", "2026328")   # tik vienos dienos failai (aplanke gali būti ir kitų dienų)
     failai = sorted(f for f in glob.glob(f"duomenys/*_{diena}*_MO.*") if f.endswith((".crx", ".crx.gz", ".rnx")))
     for f in failai:
+        imitacijos = [] if arg.tikri else ["--scenarijus", SCENARIJUS, "--tiesa", TIESA]
         procesai.append(subprocess.Popen(
-            [py, "imitatorius.py", f, "--nuo", sc["pradzios_laikas"], "--epochu", str(epochu),
-             "--greitis", str(arg.greitis), "--pradzia-unix", str(t0),
-             "--scenarijus", SCENARIJUS, "--tiesa", TIESA]))
+            [py, "imitatorius.py", f, "--nuo", nuo, "--epochu", str(epochu),
+             "--greitis", str(arg.greitis), "--pradzia-unix", str(t0)] + imitacijos))
     if arg.be_telefono:
         telefonai = []
     elif arg.telefonas:
@@ -82,7 +90,7 @@ def main():
         print(f"Telefono įrašas: {f} -> {stotis}")
         # Scenarijus kurtas stotims (30 s epochos): telefone (1 s) imituota ataka "įvyktų" po 2 min nuo įrašo
         # pradžios, ir tikri telefono duomenys atrodytų kaip ataka. Todėl telefonai pagal nutylėjimą – be imitacijų.
-        scenarijus = ["--scenarijus", SCENARIJUS, "--tiesa", TIESA] if arg.telefonu_scenarijus else []
+        scenarijus = ["--scenarijus", SCENARIJUS, "--tiesa", TIESA] if arg.telefonu_scenarijus and not arg.tikri else []
         procesai.append(subprocess.Popen(
             [py, "imitatorius.py", f, "--stotis", stotis, "--epochu", str(epochu),
              "--greitis", str(arg.greitis), "--pradzia-unix", str(t0)] + scenarijus))
@@ -107,13 +115,34 @@ def main():
     finally:
         procesai[0].terminate()
 
-    ataskaita(sc, t0, arg.greitis)
+    if arg.tikri:
+        tikru_ataskaita(diena, nuo)
+    else:
+        ataskaita(sc, t0, arg.greitis)
     if skydelis:
         print(f"\nSkydelis vis dar veikia: http://127.0.0.1:{arg.prievadas}  (baigti – Ctrl+C)")
         try:
             skydelis.wait()
         except KeyboardInterrupt:
             skydelis.terminate()
+
+
+def tikru_ataskaita(diena, nuo):
+    """Tikrų duomenų paleidimo santrauka: kokie aliarmai ir natūralūs įvykiai kilo (be jokių įterpimų)."""
+    from collections import Counter
+    ispejimai = [json.loads(l) for l in open(ISPEJIMAI, encoding="utf-8")] if os.path.exists(ISPEJIMAI) else []
+    aliarmai = [i for i in ispejimai if i["lygis"] >= 10]
+    print("\n" + "=" * 100)
+    print(f"TIKRI DUOMENYS (diena {diena}, nuo {nuo} UTC, be jokių imituotų įvykių)")
+    print("-" * 100)
+    if not aliarmai:
+        print("Aliarmų (lygis ≥ 10) nebuvo.")
+    for i in aliarmai:
+        print(f"  {i.get('duomenu_laikas', '')[:19].replace('T', ' ')}  {i['stotis']:<12} {i['tipas']:<24} "
+              f"lygis {i['lygis']:>2}  {i['aprasymas'][:70]}")
+    nat = Counter(i["tipas"] for i in ispejimai if i["lygis"] < 10 and i["tipas"] not in ("atsistatė", "regioninė_ataka_baigėsi"))
+    print("-" * 100)
+    print(f"Aliarmų: {len(aliarmai)}; kiti (tik žurnalui): " + ", ".join(f"{k} {v}" for k, v in nat.most_common()))
 
 
 def ataskaita(sc, t0, greitis):
