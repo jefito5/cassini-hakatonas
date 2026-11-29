@@ -198,6 +198,9 @@ def main():
                   "duomenu_laikas": e["laikas"], "epocha": k, "intervalas_s": info["intervalas_s"],
                   "palydovai": e["palydovai"], "padetis": e["padetis"], "laikrodis": e["laikrodis"],
                   "stiprinimas_db": e["stiprinimas_db"]}
+        if lat is not None and info["intervalas_s"] >= 10:
+            # Stoties vieta (iš RINEX antraštės): Sargas ją naudoja, kai stoties nėra konfig/stotys.csv
+            zinute["stoties_vieta"] = {"lat": round(lat, 5), "lon": round(lon, 5)}
         if tiesa and aktyvus:
             tiesa.write(json.dumps({"stotis": kodas, "epocha": k, "tipai": aktyvus, "unix": time.time()}) + "\n")
             tiesa.flush()

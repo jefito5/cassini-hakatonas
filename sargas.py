@@ -154,7 +154,9 @@ class Sargas:
         st = self.stotys.get(kodas)
         if st is None:
             k = self.konfig.get(kodas, {})
-            st = Stotis(kodas, k.get("platuma"), k.get("ilguma"), z.get("intervalas_s", 30.0), self.kaukes.get(kodas))
+            vieta = z.get("stoties_vieta") or {}
+            st = Stotis(kodas, k.get("platuma", vieta.get("lat")), k.get("ilguma", vieta.get("lon")),
+                        z.get("intervalas_s", 30.0), self.kaukes.get(kodas))
             self.stotys[kodas] = st
         r = st.analizuoti(z)
         self.paskutiniai[kodas] = (time.time(), r, z.get("padetis"))
