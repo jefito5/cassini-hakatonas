@@ -29,6 +29,7 @@ GENERATORIAI = {"TCXO": 1e-9, "OCXO": 1e-10, "RUBIDIS": 1e-11}
 TIKSLUMO_RIBA_S = 1.5e-6
 
 SPALVOS = {3: "\033[90m", 5: "\033[36m", 10: "\033[33m", 12: "\033[31m", 13: "\033[1;31m"}
+REGIONO_ATSTUMAS_KM = 300      # regioninei atakai: paveiktos stotys ne toliau kaip tiek viena nuo kitos (grandine)
 
 
 def laikas_iki_gedimo_min(generatorius):
@@ -115,6 +116,14 @@ def rasti_tempimo_taska(stotys):
     return {"lat": round(y / 111.32, 3), "lon": round(x / kx, 3)}
 
 
+def _sekundes(laikas):
+    """'2026-11-24T12:48:00Z' -> sekundės (arba None)."""
+    try:
+        return datetime.fromisoformat(laikas.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return None
+
+
 def vietos_tekstas(v):
     """{'lat': 54.6, 'lon': 20.3, 'iki_Karaliauciaus_km': 16} -> '54.6, 20.3 (~16 km nuo Karaliaučiaus)'."""
     if not isinstance(v, dict):
@@ -159,6 +168,8 @@ class Sargas:
                         z.get("intervalas_s", 30.0), self.kaukes.get(kodas))
             self.stotys[kodas] = st
         r = st.analizuoti(z)
+        if z.get("imituota"):
+            st.imituota = (z.get("epocha") or 0, sorted(set(z["imituota"])))
         self.paskutiniai[kodas] = (time.time(), r, z.get("padetis"))
         iv = st.patvirtinti(r)
         if iv:
@@ -176,6 +187,9 @@ class Sargas:
                   "platuma": st.lat, "ilguma": st.lon,
                   "sistemu_l1_pokytis_db": rod.get("sistemu_l1_pokytis_db"),
                   "agc_pokytis_db": rod.get("agc_pokytis_db")}
+        imit = getattr(st, "imituota", None)
+        if imit and (r.get("epocha") or 0) - imit[0] <= 10:
+            bendra["imituota"] = imit[1]           # demonstracijos imitacija, ne tikri duomenys
         if p == "normalu":
             self.ispeti("atsistatė", 3, st.kodas, f"signalai normalūs (buvo: {iv['ankstesne']})", **bendra)
             return
@@ -211,14 +225,51 @@ class Sargas:
             self.ispeti(p, 3, st.kodas, "natūralus trikdis, aliarmas nekeliamas (" + ", ".join(r["taisykles"]) + ")",
                         **bendra)
 
+    def _didziausias_telkinys(self, stotys, km=REGIONO_ATSTUMAS_KM):
+        """Regioninei atakai stotys turi būti arti viena kitos: vienas šaltinis 800 km atstumu esančių stočių
+        nepasiekia (išskyrus labai aukštus). Grąžina didžiausią grupę, kurioje kiekviena stotis turi kaimynę
+        iki `km` km (vietiniai trukdžiai toli viena nuo kitos – tik sutapimas)."""
+        liko, geriausia = set(stotys), set()
+        while liko:
+            grupe, eile = set(), [liko.pop()]
+            while eile:
+                a = eile.pop()
+                grupe.add(a)
+                for b in list(liko):
+                    sa, sb = self.stotys.get(a), self.stotys.get(b)
+                    if sa and sb and None not in (sa.lat, sb.lat) and atstumas_km(sa.lat, sa.lon, sb.lat, sb.lon) <= km:
+                        liko.discard(b)
+                        eile.append(b)
+            if len(grupe) > len(geriausia):
+                geriausia = grupe
+        return geriausia
+
+    def _imituota(self, stotys):
+        """Jei bent vienoje stotyje neseniai buvo įterptas imituotas įvykis – {"imituota": [tipai]}."""
+        tipai = set()
+        for k in stotys:
+            st, r = self.stotys.get(k), self.paskutiniai.get(k, (0, {}, None))[1]
+            imit = getattr(st, "imituota", None)
+            if imit and (r.get("epocha") or 0) - imit[0] <= 10:
+                tipai |= set(imit[1])
+        return {"imituota": sorted(tipai)} if tipai else {}
+
     # ------------------------------------------------------------ kelių stočių koreliacija
 
     def _koreliacija(self):
         dabar = time.time()
         aktyvios = {k: v for k, v in self.paskutiniai.items() if dabar - v[0] < 10}
+        # Lyginame tik stotis, kurių DUOMENŲ laikas sutampa (±2 min). Kitaip, pvz., grojant skirtingų dienų
+        # įrašus (telefonas iš 11-27, stotys iš 11-24), "vienu metu" atrodytų įvykiai, vykę skirtingomis dienomis.
+        laikai = {k: _sekundes(v[1].get("duomenu_laikas")) for k, v in aktyvios.items()}
+        zinomi = sorted(t for t in laikai.values() if t is not None)
+        if zinomi:
+            centras = zinomi[len(zinomi) // 2]
+            aktyvios = {k: v for k, v in aktyvios.items() if laikai[k] is None or abs(laikai[k] - centras) <= 120}
         if len(aktyvios) < 3:
             return
         atakuojamos = {k for k in aktyvios if self.stotys[k].busena in ("trukdymas", "klastojimas")}
+        atakuojamos = self._didziausias_telkinys(atakuojamos)
         dl = max(v[1]["duomenu_laikas"] for v in aktyvios.values())
         ep = max((v[1].get("epocha") or 0) for v in aktyvios.values())
 
@@ -234,7 +285,8 @@ class Sargas:
                 self.ispeti("regioninis_klastojimas", 13, "REGIONAS",
                             f"KLASTOJIMAS {len(klast)} stotyse vienu metu: {', '.join(sorted(klast))}. "
                             f"Melagingos padėtys tempiamos į tašką {vietos_tekstas(taskas)}.",
-                            stotys=sorted(atakuojamos), melagingos_padeties_taskas=taskas, duomenu_laikas=dl, epocha=ep)
+                            stotys=sorted(atakuojamos), melagingos_padeties_taskas=taskas, duomenu_laikas=dl, epocha=ep,
+                            **self._imituota(atakuojamos))
             else:
                 matavimai = []
                 for k, (_, r, _) in aktyvios.items():
@@ -252,7 +304,8 @@ class Sargas:
                 self.ispeti("regioninis_trukdymas", 12, "REGIONAS",
                             f"TRUKDYMAS {len(atakuojamos)} stotyse: {', '.join(sorted(atakuojamos))}. "
                             f"Tikėtina šaltinio vieta: {vietos_tekstas(vieta)}.",
-                            stotys=sorted(atakuojamos), saltinio_vieta=vieta, duomenu_laikas=dl, epocha=ep)
+                            stotys=sorted(atakuojamos), saltinio_vieta=vieta, duomenu_laikas=dl, epocha=ep,
+                            **self._imituota(atakuojamos))
         elif len(atakuojamos) < 2 and self.regionas:
             self.ispeti("regioninė_ataka_baigėsi", 3, "REGIONAS", "regioninė ataka nebestebima", duomenu_laikas=dl, epocha=ep)
             self.regionas = frozenset()
@@ -266,11 +319,12 @@ class Sargas:
             if kp is not None and kp >= 5:
                 self.ispeti("kosminiai_orai", 5, "REGIONAS",
                             f"Geomagnetinė audra (Kp={kp:g}): {len(nat)} iš {len(aktyvios)} stočių, visos juostos. "
-                            "Tai ne ataka.", stotys=sorted(nat), kp=kp, duomenu_laikas=dl, epocha=ep)
+                            "Tai ne ataka.", stotys=sorted(nat), kp=kp, duomenu_laikas=dl, epocha=ep, **self._imituota(nat))
             else:
                 self.ispeti("platus_naturalus_trikdis", 5, "REGIONAS",
                             f"{len(nat)} iš {len(aktyvios)} stočių visose juostose (Kp={kp}). Ne L1 ataka, "
-                            "bet verta patikrinti.", stotys=sorted(nat), kp=kp, duomenu_laikas=dl, epocha=ep)
+                            "bet verta patikrinti.", stotys=sorted(nat), kp=kp, duomenu_laikas=dl, epocha=ep,
+                            **self._imituota(nat))
         elif len(nat) < 0.3 * len(aktyvios):
             self.kosminiai_orai = False
 

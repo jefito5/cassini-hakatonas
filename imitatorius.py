@@ -198,6 +198,8 @@ def main():
                   "duomenu_laikas": e["laikas"], "epocha": k, "intervalas_s": info["intervalas_s"],
                   "palydovai": e["palydovai"], "padetis": e["padetis"], "laikrodis": e["laikrodis"],
                   "stiprinimas_db": e["stiprinimas_db"]}
+        if aktyvus:
+            zinute["imituota"] = aktyvus        # skydelis ir Wazuh turi žinoti, kad tai ne tikri duomenys
         if lat is not None and info["intervalas_s"] >= 10:
             # Stoties vieta (iš RINEX antraštės): Sargas ją naudoja, kai stoties nėra konfig/stotys.csv
             zinute["stoties_vieta"] = {"lat": round(lat, 5), "lon": round(lon, 5)}

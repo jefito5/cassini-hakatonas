@@ -44,6 +44,8 @@ def main():
     a.add_argument("--be-telefono", action="store_true", help="nejungti telefono įrašų")
     a.add_argument("--epochu", type=int, default=None)
     a.add_argument("--skydelis", action="store_true", help="paleisti skydelį naršyklėje (skydelis.py)")
+    a.add_argument("--telefonu-scenarijus", action="store_true",
+                   help="imituotus įvykius taikyti ir telefonams (pagal nutylėjimą telefonai grojami be jų – tik tikri įrašai)")
     a.add_argument("--prievadas", type=int, default=8080, help="skydelio prievadas")
     arg = a.parse_args()
 
@@ -78,10 +80,12 @@ def main():
     for i, f in enumerate(telefonai, start=1):
         stotis = "KAUNAS-TEL" if i == 1 else f"KAUNAS-TEL{i}"
         print(f"Telefono įrašas: {f} -> {stotis}")
+        # Scenarijus kurtas stotims (30 s epochos): telefone (1 s) imituota ataka "įvyktų" po 2 min nuo įrašo
+        # pradžios, ir tikri telefono duomenys atrodytų kaip ataka. Todėl telefonai pagal nutylėjimą – be imitacijų.
+        scenarijus = ["--scenarijus", SCENARIJUS, "--tiesa", TIESA] if arg.telefonu_scenarijus else []
         procesai.append(subprocess.Popen(
             [py, "imitatorius.py", f, "--stotis", stotis, "--epochu", str(epochu),
-             "--greitis", str(arg.greitis), "--pradzia-unix", str(t0),
-             "--scenarijus", SCENARIJUS, "--tiesa", TIESA]))
+             "--greitis", str(arg.greitis), "--pradzia-unix", str(t0)] + scenarijus))
     if not failai and not telefonai:
         procesai[0].terminate()
         sys.exit("duomenys/ aplanke nerasta nei stočių RINEX failų, nei GnssLogger .txt įrašų.")
