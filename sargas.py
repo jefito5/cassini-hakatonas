@@ -143,6 +143,9 @@ class Sargas:
         self.regionas = frozenset()
         self.kosminiai_orai = False
         self.isvestis = isvestis
+        # Visų stočių būsena skydeliui (ir ramių – jos įspėjimų nesiunčia): ispejimai.jsonl -> ispejimai_busena.json
+        self.busenos_failas = os.path.splitext(isvestis)[0] + "_busena.json"
+        self.busena_irasyta = 0.0
         self.kp = kp
         self.atmesta = 0
         self.palydovu_gedimai = {}         # palydovas -> kada paskutinį kartą pranešta (kad nekartotume)
@@ -175,6 +178,28 @@ class Sargas:
         if iv:
             self._stoties_ispejimas(st, r, iv)
         self._koreliacija()
+        if time.time() - self.busena_irasyta > 2:
+            self._irasyti_busena()
+
+    def _irasyti_busena(self):
+        """Kas 2 s įrašo visų stočių būseną (vieta, būsena, paskutinis duomenų laikas) skydeliui."""
+        self.busena_irasyta = time.time()
+        stotys = {}
+        for k, st in self.stotys.items():
+            gavimas, r, padetis = self.paskutiniai.get(k, (0, {}, None))
+            lat, lon = st.lat, st.lon
+            if lat is None and padetis:                 # telefonas, kurio vieta dar neišmokta
+                lat, lon = padetis.get("lat"), padetis.get("lon")
+            stotys[k] = {"platuma": lat, "ilguma": lon, "busena": st.busena, "telefonas": st.telefonas,
+                         "duomenu_laikas": r.get("duomenu_laikas"), "pries_s": round(time.time() - gavimas, 1)}
+        laikinas = self.busenos_failas + ".tmp"
+        try:
+            with open(laikinas, "w", encoding="utf-8") as f:
+                json.dump({"laikas": datetime.now(timezone.utc).isoformat(timespec="seconds"), "stotys": stotys},
+                          f, ensure_ascii=False)
+            os.replace(laikinas, self.busenos_failas)
+        except OSError:
+            pass
 
     def _stoties_ispejimas(self, st, r, iv):
         p, rod = iv["nauja"], r["rodikliai"]

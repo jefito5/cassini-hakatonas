@@ -221,11 +221,17 @@ const PAAISKINIMAI = {
 const bus = {
   irasai: [], kitas: 0, stotys: {}, karaliaucius: null, busena: {},
   filtras: "aliarmai", atstatymai: false, stotisFiltras: null, pasirinktas: null,
-  regionas: null, rodomasRegionas: null, orai: null, katalogas: null, katalogoTipas: "pedsakai"
+  regionas: null, rodomasRegionas: null, orai: null, gyva: {}, katalogas: null, katalogoTipas: "pedsakai"
 };
 
 const $ = (id) => document.getElementById(id);
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c])); }
+const GYVOS_KATEGORIJOS = { normalu: "gerai", trukdymas: "ataka", pasikartojantis_trukdymas: "ataka", klastojimas: "klastojimas" };
+function stotiesKategorija(k) {             // gyva būsena iš Sargo (rodo ir ramias stotis); kitaip – pagal paskutinį įspėjimą
+  const g = bus.gyva[k];
+  if (g) return GYVOS_KATEGORIJOS[g.busena] || "gamta";
+  return kategorija(bus.busena[k]);
+}
 function kategorija(ip) {
   if (!ip) return "nera";
   if (ip.tipas === "atsistatė" || ip.priezastis === "normalu") return "gerai";
@@ -246,7 +252,7 @@ const zem = { leaflet: !!window.L, ivykis: null, zymes: {}, sluoksniai: [] };
 function zemelapisInit() {
   const el = $("zemelapis");
   if (zem.leaflet) {
-    zem.m = L.map(el, { zoomSnap: 0.5 }).setView([55.6, 23.0], 6);
+    zem.m = L.map(el, { zoomSnap: 0.5 }).setView([56.5, 23.0], 5.5);
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
       { maxZoom: 12, attribution: "© OpenStreetMap" }).addTo(zem.m);
   } else {
@@ -267,7 +273,7 @@ function svgPiesti() {
     h += `<circle cx="${x}" cy="${y}" r="22" fill="none" stroke="${spalva("ataka")}" stroke-dasharray="5 4" stroke-width="2"/>`; }
   for (const [k, s] of Object.entries(bus.stotys)) {
     if (s.platuma == null) continue;
-    const [x, y] = projekcija(s.platuma, s.ilguma), kat = kategorija(bus.busena[k]);
+    const [x, y] = projekcija(s.platuma, s.ilguma), kat = stotiesKategorija(k);
     h += `<circle cx="${x}" cy="${y}" r="8" fill="${spalva(kat)}" stroke="#fff" stroke-width="2" data-stotis="${esc(k)}" style="cursor:pointer"/>` +
          `<text x="${x + 11}" y="${y + 4}" style="font-weight:700">${esc(k)}</text>`;
   }
@@ -283,8 +289,9 @@ function zemelapisAtnaujinti() {
   }
   for (const [k, s] of Object.entries(bus.stotys)) {
     if (s.platuma == null) continue;
-    const ip = bus.busena[k], kat = kategorija(ip), sp = spalva(kat);
-    const tekstas = `<b>${esc(k)}</b>${s.salis ? " · " + esc(s.salis) : ""}<br>${esc(ip ? (PAVADINIMAI[ip.priezastis] || PAVADINIMAI[ip.tipas] || ip.tipas) : "duomenų dar nėra")}` +
+    const ip = bus.busena[k], kat = stotiesKategorija(k), sp = spalva(kat), g = bus.gyva[k];
+    const tekstas = `<b>${esc(k)}</b>${s.salis ? " · " + esc(s.salis) : ""}<br>${esc(g ? (PAVADINIMAI[g.busena] || g.busena) : ip ? (PAVADINIMAI[ip.priezastis] || PAVADINIMAI[ip.tipas] || ip.tipas) : "duomenų dar nėra")}` +
+                    (g && g.duomenu_laikas ? `<br>duomenys: ${esc(g.duomenu_laikas.replace("T", " ").slice(0, 19))} UTC` : "") +
                     (s.atstumas_km ? `<br>${esc(s.atstumas_km)} km iki Karaliaučiaus` : "");
     let z = zem.zymes[k];
     if (!z) {
@@ -339,7 +346,7 @@ function atitinka(ip) {
 
 // ------------------------------------------------------------------ piešimas
 function piestiRodiklius() {
-  $("r-stotys").textContent = Object.keys(bus.busena).length;
+  $("r-stotys").textContent = Object.keys(bus.gyva).length || Object.keys(bus.busena).length;
   $("r-aliarmai").textContent = bus.irasai.filter((i) => i.lygis >= 10).length;
   $("r-gamta").textContent = bus.irasai.filter((i) => i.lygis < 10 && i.tipas !== "atsistatė" && i.tipas !== "regioninė_ataka_baigėsi").length;
   $("r-viso").textContent = bus.irasai.length;
@@ -403,7 +410,7 @@ function agcJuostos(agc) {                    // "G1": -6, "E5": -7 -> juosta: m
   return r;
 }
 
-function pasirinkti(i) {
+function pasirinkti(i, perkelti = true) {
   bus.pasirinktas = i;
   const ip = bus.irasai[i], kat = kategorija(ip), t = laikas(ip);
   piestiSarasa();
@@ -444,7 +451,7 @@ function pasirinkti(i) {
     : ip.tipas === "regioninis_klastojimas" ? { taskas: ip.melagingos_padeties_taskas, stotys: ip.stotys } : null;
   zemelapisAtnaujinti();
   const s = bus.stotys[ip.stotis];
-  if (zem.leaflet && s && s.platuma != null) zem.m.panTo([s.platuma, s.ilguma]);
+  if (perkelti && zem.leaflet && s && s.platuma != null) zem.m.panTo([s.platuma, s.ilguma]);
 }
 function pasirinktiStoti(k) {
   bus.stotisFiltras = bus.stotisFiltras === k ? null : k;
@@ -464,7 +471,7 @@ async function gauti() {
     const ats = await fetch(`/api/ispejimai?nuo=${bus.kitas}`, { cache: "no-store" });
     const d = await ats.json();
     if (d.is_naujo) {                       // demo.py pradėjo iš naujo – išvalome
-      bus.irasai = []; bus.busena = {}; bus.regionas = null; bus.rodomasRegionas = null; bus.orai = null; bus.pasirinktas = null;
+      bus.irasai = []; bus.busena = {}; bus.gyva = {}; bus.regionas = null; bus.rodomasRegionas = null; bus.orai = null; bus.pasirinktas = null;
       for (const k of Object.keys(bus.stotys)) if (bus.stotys[k].telefonas) {
         delete bus.stotys[k];
         if (zem.zymes[k]) { zem.m.removeLayer(zem.zymes[k]); delete zem.zymes[k]; }
@@ -473,10 +480,23 @@ async function gauti() {
     }
     bus.kitas = d.kitas;
     d.irasai.forEach(apdoroti);
+    try {
+      const b = await (await fetch("/api/busena", { cache: "no-store" })).json();
+      bus.gyva = b.stotys || {};
+      for (const [k, g] of Object.entries(bus.gyva)) {
+        if (g.platuma == null) continue;
+        if (!bus.stotys[k]) bus.stotys[k] = { kodas: k, platuma: g.platuma, ilguma: g.ilguma, telefonas: g.telefonas };
+        else if (bus.stotys[k].platuma == null) { bus.stotys[k].platuma = g.platuma; bus.stotys[k].ilguma = g.ilguma; }
+      }
+      zemelapisAtnaujinti(); piestiRodiklius();
+      // Pirmą kartą gavus stotis – parodyti jas visas
+      const taskai = Object.values(bus.stotys).filter((x) => x.platuma != null).map((x) => [x.platuma, x.ilguma]);
+      if (zem.leaflet && !zem.pritaikyta && taskai.length > 7) { zem.m.fitBounds(taskai, { padding: [20, 20] }); zem.pritaikyta = true; }
+    } catch (e) { /* būsenos failo dar nėra – rodome pagal įspėjimus */ }
     if (d.irasai.length || d.is_naujo) { piestiRodiklius(); piestiSarasa(); zemelapisAtnaujinti();
       const h = /^#i=(\d+)$/.exec(location.hash);
       if (bus.pasirinktas == null && h && bus.irasai[+h[1]]) { bus.filtras = "visi"; nustatytiMygtukus(); pasirinkti(+h[1]); }
-      if (bus.pasirinktas == null) { const pask = [...bus.irasai.keys()].reverse().find((i) => bus.irasai[i].lygis >= 10); if (pask != null) pasirinkti(pask); } }
+      if (bus.pasirinktas == null) { const pask = [...bus.irasai.keys()].reverse().find((i) => bus.irasai[i].lygis >= 10); if (pask != null) pasirinkti(pask, false); } }
     r.className = "rysys gyvas";
     r.querySelector("span").textContent = `gyvai · ${new Date().toLocaleTimeString("lt-LT")}`;
   } catch (e) {

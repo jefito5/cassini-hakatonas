@@ -105,6 +105,13 @@ class Tvarkykle(BaseHTTPRequestHandler):
             elif u.path == "/api/ispejimai":
                 nuo = int(q.get("nuo", ["0"])[0] or 0)
                 self._json(nauji_irasai(self.ispejimai, max(0, nuo)))
+            elif u.path == "/api/busena":
+                kelias = os.path.splitext(self.ispejimai)[0] + "_busena.json"
+                if os.path.exists(kelias):
+                    with open(kelias, "rb") as f:
+                        self._siusti(200, f.read(), "application/json; charset=utf-8")
+                else:
+                    self._json({"stotys": {}})
             elif u.path == "/api/katalogas":
                 self._json({k: skaityti_csv(v) for k, v in KATALOGAI.items()})
             else:
