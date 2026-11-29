@@ -4,6 +4,7 @@
 Paleidimas (iš projekto aplanko):
     python analize/vertinimas.py duomenys/*_202632[567]*MO.crx.gz
     python analize/vertinimas.py duomenys/*_2026325*MO.crx.gz --kiekis 30 --sekla 7
+    python analize/vertinimas.py duomenys/*_2026325*MO.crx.gz --lygiagreciai 1    # vienu procesu (pagal nutylėjimą – visais branduoliais)
 
 Ką matuoja:
   - atakos (trukdymas, klastojimas): ar kilo aliarmas (lygis ≥ 10) įvykio metu, ar teisinga klasė, per kiek epochų;
@@ -182,6 +183,39 @@ def vertinti(busenos, ivykiai):
     return rez
 
 
+def _vertinti_faila(uzduotis):
+    """Vienos stoties paros vertinimas (gali vykti atskirame procese). Atsitiktinumas priklauso tik nuo
+    sėklos ir failo vardo, todėl rezultatas nepriklauso nuo procesų skaičiaus."""
+    f, kiekis, sekla = uzduotis
+    rng = random.Random(f"{sekla}-{os.path.basename(f)}")
+    info, epochos = skaityti_rinex(f)
+    svarus = paleisti(epochos, info, [], None, rng)
+    tikri = {k for k, x in enumerate(svarus) if x[0] in ATAKOS}
+    tikru = sum(1 for k in range(1, len(svarus)) if svarus[k][0] in ATAKOS and svarus[k - 1][0] not in ATAKOS)
+    tipai = list(TIPAI)
+    ivykiai, k = [], 60
+    while len(ivykiai) < kiekis and k < len(epochos) - 40:
+        tipas = tipai[len(ivykiai) % len(tipai)] if len(ivykiai) < len(tipai) else rng.choice(tipai)
+        trukme = _trukme(rng, tipas)
+        if not any(t in tikri for t in range(k - 5, k + trukme + 5)):
+            ivykiai.append({"tipas": tipas, "nuo": k, "trukme": trukme, "param": TIPAI[tipas][1](rng),
+                            "sekla": rng.randint(0, 10 ** 6)})
+        k += trukme + rng.randint(40, 80)
+    busenos = paleisti(epochos, info, ivykiai, None, rng)
+    rez = vertinti(busenos, ivykiai)
+    juostos_imtuvo = {s["juosta"] for e in epochos[:200] for s in e["palydovai"]}
+    sistemos_imtuvo = {s["sistema"] for e in epochos[:200] for s in e["palydovai"] if s["juosta"] == "1"}
+    for x, iv in zip(rez, ivykiai):
+        x["pastebimas"] = pastebimumas(iv, juostos_imtuvo, sistemos_imtuvo)
+        x["stotis"] = info["kodas"]
+    langai = {t for iv in ivykiai for t in range(iv["nuo"], iv["nuo"] + iv["trukme"] + 25)}
+    papildomi = sum(1 for t in range(1, len(busenos)) if busenos[t][0] in ATAKOS and busenos[t - 1][0] not in ATAKOS
+                    and t not in langai and t not in tikri)
+    for x in rez:
+        x.pop("kodel_full", None)
+    return rez, tikru, papildomi, info["kodas"], epochos[0]["laikas"][:10] if epochos else "?", len(ivykiai)
+
+
 def main():
     a = argparse.ArgumentParser(description="Sargo tikslumo vertinimas įterpiant imituotus įvykius")
     a.add_argument("failai", nargs="+")
@@ -189,51 +223,33 @@ def main():
     a.add_argument("--sekla", type=int, default=1)
     a.add_argument("--tylus", action="store_true")
     a.add_argument("--klaidos", action="store_true", help="išspausdinti kiekvieną klaidą su suveikusiomis taisyklėmis")
+    a.add_argument("--lygiagreciai", type=int, default=max(1, (os.cpu_count() or 2) - 1),
+                   help="kiek procesų naudoti (pagal nutylėjimą – visi branduoliai, išskyrus vieną)")
     arg = a.parse_args()
-    rng = random.Random(arg.sekla)
     failai = sorted(f for f in arg.failai if "_MN.rnx" not in f)
 
-    visi, realus_fa, realus_be, tikru_sum = [], 0, 0, 0
-    vakarykstes = {}
-    for f in failai:
-        info, epochos = skaityti_rinex(f)
-        m = re.search(r"_(\d{7})0000_", f)
-        diena = int(m.group(1)) if m else 0
-        vakar = vakarykstes.get((info["kodas"], diena - 1))
-        vakarykstes[(info["kodas"], diena)] = siderine_baze(epochos, info["intervalas_s"])
-        # 1) švarus paleidimas: kur tikri duomenys patys kelia aliarmus (tikri trukdžiai)
-        svarus = paleisti(epochos, info, [], vakar, rng)
-        tikri = {k for k, x in enumerate(svarus) if x[0] in ATAKOS}
-        tikru = sum(1 for k in range(1, len(svarus)) if svarus[k][0] in ATAKOS and svarus[k - 1][0] not in ATAKOS)
-        tikru_sum += tikru
-        realus_be += 1
-        # 2) įterpiame įvykius ne arčiau kaip 40 epochų (20 min) vienas nuo kito ir ne ant tikrų įvykių
-        tipai = list(TIPAI)
-        ivykiai, k = [], 60
-        while len(ivykiai) < arg.kiekis and k < len(epochos) - 40:
-            tipas = tipai[len(ivykiai) % len(tipai)] if len(ivykiai) < len(tipai) else rng.choice(tipai)
-            trukme = _trukme(rng, tipas)
-            if not any(t in tikri for t in range(k - 5, k + trukme + 5)):
-                ivykiai.append({"tipas": tipas, "nuo": k, "trukme": trukme, "param": TIPAI[tipas][1](rng),
-                                "sekla": rng.randint(0, 10 ** 6)})
-            k += trukme + rng.randint(40, 80)
-        busenos = paleisti(epochos, info, ivykiai, vakar, rng)
-        rez = vertinti(busenos, ivykiai)
-        juostos_imtuvo = {s["juosta"] for e in epochos[:200] for s in e["palydovai"]}
-        sistemos_imtuvo = {s["sistema"] for e in epochos[:200] for s in e["palydovai"] if s["juosta"] == "1"}
-        for x, iv in zip(rez, ivykiai):
-            x["pastebimas"] = pastebimumas(iv, juostos_imtuvo, sistemos_imtuvo)
-        # Netikri aliarmai už įterptų įvykių ribų (lyginant su švariu paleidimu)
-        langai = {t for iv in ivykiai for t in range(iv["nuo"], iv["nuo"] + iv["trukme"] + 25)}
-        papildomi = sum(1 for t in range(1, len(busenos)) if busenos[t][0] in ATAKOS and busenos[t - 1][0] not in ATAKOS
-                        and t not in langai and t not in tikri)
-        for x in rez:
-            x["stotis"] = info["kodas"]
+    uzduotys = [(f, arg.kiekis, arg.sekla) for f in failai]
+    rezultatai = []
+    if min(arg.lygiagreciai, len(uzduotys)) > 1:
+        from multiprocessing import Pool
+        with Pool(min(arg.lygiagreciai, len(uzduotys))) as pool:
+            for x in pool.imap_unordered(_vertinti_faila, uzduotys):
+                rezultatai.append(x)
+                print(f"  [{len(rezultatai)}/{len(uzduotys)}] {x[3]} {x[4]}", file=sys.stderr, flush=True)
+    else:
+        for u in uzduotys:
+            rezultatai.append(_vertinti_faila(u))
+            print(f"  [{len(rezultatai)}/{len(uzduotys)}] {rezultatai[-1][3]} {rezultatai[-1][4]}", file=sys.stderr, flush=True)
+    rezultatai.sort(key=lambda x: (x[3], x[4]))
+    visi, realus_fa, tikru_sum = [], 0, 0
+    realus_be = len(rezultatai)
+    for rez, tikru, papildomi, kodas, data, n_iv in rezultatai:
         visi += rez
-        if not arg.tylus:
-            print(f"  {info['kodas']} {epochos[0]['laikas'][:10]}: įvykių {len(ivykiai)}, aliarmų švariuose "
-                  f"duomenyse {tikru}, papildomų netikrų {papildomi}", file=sys.stderr)
+        tikru_sum += tikru
         realus_fa += papildomi
+        if not arg.tylus:
+            print(f"  {kodas} {data}: įvykių {n_iv}, aliarmų švariuose duomenyse {tikru}, papildomų netikrų {papildomi}",
+                  file=sys.stderr)
 
     # ---------------- ataskaita
     print(f"\n{'Įvykio tipas':<30}{'Kiek':>6}{'Aptikta':>10}{'Teisinga klasė':>16}{'Vid. per ep.':>14}{'Netikri aliarmai':>18}")

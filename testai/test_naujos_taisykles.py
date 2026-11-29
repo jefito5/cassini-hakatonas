@@ -125,12 +125,34 @@ def _laikrodzio_epocha(k, laikrodis_m):
     return {"laikas": f"2026-11-24T12:{k // 2:02d}:{(k % 2) * 30:02d}Z", "palydovai": pal}
 
 
-def test_r6_stoties_laikrodzio_suolis():
+def test_r6_stoties_laikrodzio_suoliai():
     st = Stotis("TEST", 54.0, 21.0, 30.0)
     for k in range(10):
         st.analizuoti(_laikrodzio_epocha(k, k * 2.0))       # įprastas dreifas 2 m per epochą
-    r = st.analizuoti(_laikrodzio_epocha(10, 20.0 + 1500))  # +5 µs šuolis
-    assert "R6" in r["taisykles"] and r["priezastis"] == "klastojimas"
+    taisykles = []
+    for k in range(10, 16):                                 # laikas stumiamas +5 µs šuoliais kas 2 epochas
+        taisykles += st.analizuoti(_laikrodzio_epocha(k, k * 2.0 + 1500 * ((k - 8) // 2)))["taisykles"]
+    assert "R6" in taisykles
+
+
+def test_r6_pavienis_perstatymas_ne_klastojimas():
+    st = Stotis("TEST", 54.0, 21.0, 30.0)
+    for k in range(10):
+        st.analizuoti(_laikrodzio_epocha(k, k * 2.0))
+    taisykles = []
+    for k in range(10, 16):                                 # imtuvas vieną kartą perstatė laikrodį +12 µs
+        taisykles += st.analizuoti(_laikrodzio_epocha(k, k * 2.0 + 3715))["taisykles"]
+    assert "R6" not in taisykles
+
+
+def test_r6_vienos_epochos_klaida_ignoruojama():
+    st = Stotis("TEST", 54.0, 21.0, 30.0)
+    for k in range(10):
+        st.analizuoti(_laikrodzio_epocha(k, k * 2.0))
+    taisykles = []
+    for k in range(10, 14):                                 # viena epocha su +75 km klaida, paskui vėl gerai
+        taisykles += st.analizuoti(_laikrodzio_epocha(k, k * 2.0 + (74841 if k == 10 else 0)))["taisykles"]
+    assert "R6" not in taisykles
 
 
 def test_r6_ms_suolis_normalus():
@@ -338,3 +360,14 @@ def test_r23_zemosios_juostos():
         st.analizuoti(stoties_epocha(k, papildomai=bazine))
     r = st.analizuoti(stoties_epocha(10, papildomai=zemos))
     assert "R23" in r["taisykles"] and r["priezastis"] == "trukdymas" and r["stiprus"]
+
+
+def test_pasikartojantis_trukdymas_nebekelia_aliarmo():
+    st = paruosta_stotis()
+    pranesimai = []
+    for k in range(10, 50):
+        l1 = -6.0 if k in (12, 20, 28, 36) else 0.0          # tas pats trukdys 4 kartus per 12 min
+        iv = st.patvirtinti(st.analizuoti(stoties_epocha(k, l1=l1)))
+        if iv and iv["nauja"] != "normalu":
+            pranesimai.append(iv["nauja"])
+    assert pranesimai[:3] == ["trukdymas"] * 3 and pranesimai[3] == "pasikartojantis_trukdymas"

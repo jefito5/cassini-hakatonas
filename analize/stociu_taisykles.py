@@ -5,6 +5,7 @@ Paleidimas (iš projekto aplanko):
     python analize/stociu_taisykles.py duomenys/*.crx.gz
     python analize/stociu_taisykles.py duomenys/*2026328* --isvestis analize/taisykles_328.csv
     python analize/stociu_taisykles.py duomenys/*.txt --isvestis analize/taisykles_telefonai.csv   # GnssLogger
+    python analize/stociu_taisykles.py duomenys/*MO.crx.gz --lygiagreciai 1      # vienu procesu (pagal nutylėjimą – visais branduoliais)
 
 Ką daro:
   1. Kiekvienai stoties parai paleidžia aptikimas.Stotis (taisyklės, pasitikėjimo balas, patvirtinimas).
@@ -156,6 +157,31 @@ def koreliacija(laiko_juosta, rezultatai_laike):
     return regioniniai
 
 
+def _vakar_failas(f, visi):
+    """To paties imtuvo ankstesnės paros failas (siderinei bazei R14), jei jis yra tarp analizuojamų."""
+    if yra_gnsslogger(f):
+        return None
+    vakar = vakar_diena(diena_is_vardo(f))
+    kodas = os.path.basename(f)[:4]
+    return next((g for g in visi if os.path.basename(g)[:4] == kodas and diena_is_vardo(g) == vakar), None)
+
+
+def _darbas(uzduotis):
+    """Vieno failo analizė (gali vykti atskirame procese). Grąžina tik tai, ko reikia ataskaitai."""
+    f, vakar_f = uzduotis
+    vakar = None
+    if vakar_f:
+        info_v, ep_v = skaityti_faila(vakar_f)
+        vakar = siderine_baze(ep_v, info_v["intervalas_s"])
+    info, epochos, sv, ivykiai, busenos, rez = analizuoti_faila(f, skaityti_kaukes(), vakar)
+    krite = {laikas: {"stotis": r["stotis"],
+                      "rodikliai": {"stipriai_krite_palydovai": r["rodikliai"]["stipriai_krite_palydovai"]}}
+             for laikas, r in rez.items() if r["rodikliai"].get("stipriai_krite_palydovai")}
+    return {"f": f, "kodas": info["kodas"], "data": epochos[0]["laikas"][:10] if epochos else "?", "n": len(epochos),
+            "sv": sv, "ivykiai": ivykiai, "busenos": busenos, "krite": krite, "telefonas": yra_gnsslogger(f),
+            "vakar": bool(vakar), "kryptys": info.get("kryptys_is")}
+
+
 def main():
     args = sys.argv[1:]
     isvestis = "analize/taisykles_rezultatai.csv"
@@ -163,39 +189,45 @@ def main():
         i = args.index("--isvestis")
         isvestis = args[i + 1]
         del args[i:i + 2]
+    procesu = max(1, (os.cpu_count() or 2) - 1)      # pagal nutylėjimą – visi branduoliai, išskyrus vieną
+    if "--lygiagreciai" in args:
+        i = args.index("--lygiagreciai")
+        procesu = int(args[i + 1])
+        del args[i:i + 2]
     failai = sorted(f for f in args if "_MN.rnx" not in f)       # navigacijos failai – ne stebėjimai
     if not failai:
         sys.exit(__doc__)
-    kaukes = skaityti_kaukes()
 
+    uzduotys = [(f, _vakar_failas(f, failai)) for f in failai]
+    procesu = min(procesu, len(uzduotys))
     pagal_diena = defaultdict(list)
-    for f in failai:
-        pagal_diena[diena_is_vardo(f)].append(f)
+
+    def priimti(nr, x):
+        pagal_diena[diena_is_vardo(x["f"])].append(x)
+        print(f"  [{nr}/{len(uzduotys)}] {x['data']} {x['kodas']}: įvykių {len(x['ivykiai'])}"
+              f"{', siderinė bazė' if x['vakar'] else ''}{', kryptys' if x['kryptys'] else ''}", file=sys.stderr, flush=True)
+
+    if procesu > 1:
+        from multiprocessing import Pool
+        with Pool(procesu) as pool:
+            for nr, x in enumerate(pool.imap_unordered(_darbas, uzduotys), start=1):
+                priimti(nr, x)
+    else:
+        for nr, u in enumerate(uzduotys, start=1):
+            priimti(nr, _darbas(u))
+    for d in pagal_diena.values():
+        d.sort(key=lambda x: x["f"])                  # tvarka nepriklauso nuo to, kuris procesas baigė pirmas
 
     visi_ivykiai, visi_regioniniai, lentele = [], [], []
-    vakarykstes = {}                                   # (diena, stotis) -> siderinė bazė
-    stotys_kodai = set()
     for diena in sorted(pagal_diena):
         laiko_juosta, rezultatai_laike = defaultdict(dict), defaultdict(list)
-        for f in pagal_diena[diena]:
-            info_ep = skaityti_faila(f)
-            kodas = info_ep[0]["kodas"]
-            telefonas = yra_gnsslogger(f)
-            vakar = None if telefonas else vakarykstes.get((vakar_diena(diena), kodas))
-            info, epochos, sv, ivykiai, busenos, rez = analizuoti_faila(f, kaukes, vakar, info_ep)
-            if not telefonas:
-                stotys_kodai.add(kodas)
-                vakarykstes[(diena, kodas)] = siderine_baze(epochos, info["intervalas_s"])
-                vakarykstes.pop((vakar_diena(diena), kodas), None)
-            for laikas, b in busenos.items():
-                laiko_juosta[laikas][kodas] = b
-            for laikas, r in rez.items():
+        for x in pagal_diena[diena]:
+            for laikas, b in x["busenos"].items():
+                laiko_juosta[laikas][x["kodas"]] = b
+            for laikas, r in x["krite"].items():
                 rezultatai_laike[laikas].append(r)
-            visi_ivykiai += ivykiai
-            data = epochos[0]["laikas"][:10] if epochos else "?"
-            lentele.append((data, kodas, len(epochos), sv, ivykiai, telefonas, bool(vakar), info.get("kryptys_is")))
-            print(f"  {data} {kodas}: {len(epochos)} epochų, įvykių {len(ivykiai)}"
-                  f"{', siderinė bazė' if vakar else ''}{', kryptys' if info.get('kryptys_is') else ''}", file=sys.stderr)
+            visi_ivykiai += x["ivykiai"]
+            lentele.append((x["data"], x["kodas"], x["n"], x["sv"], x["ivykiai"], x["telefonas"], x["vakar"], x["kryptys"]))
         visi_regioniniai += koreliacija(laiko_juosta, rezultatai_laike)
 
     # 1. Taisyklių suveikimai (epochų skaičius, prieš patvirtinimą)

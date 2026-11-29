@@ -171,7 +171,7 @@
 
 // ------------------------------------------------------------------ žodynai
 const PAVADINIMAI = {
-  trukdymas: "Trukdymas", klastojimas: "Klastojimas",
+  trukdymas: "Trukdymas", klastojimas: "Klastojimas", pasikartojantis_trukdymas: "Pasikartojantis trukdys",
   regioninis_trukdymas: "Regioninis trukdymas", regioninis_klastojimas: "Regioninis klastojimas",
   "regioninė_ataka_baigėsi": "Regioninė ataka baigėsi", kosminiai_orai: "Kosminiai orai",
   platus_naturalus_trikdis: "Platus natūralus trikdis", sniegas_ar_apledejimas: "Sniegas / apledėjimas",
@@ -196,6 +196,7 @@ const TAISYKLES = {
 const JUOSTOS = [["5", "L5/E5a", "1176"], ["7", "E5b", "1207"], ["2", "L2", "1227"], ["6", "E6/B3", "1278"], ["1", "L1/E1", "1575"]];
 const SISTEMOS = [["G", "GPS"], ["E", "Galileo"], ["R", "GLONASS"], ["C", "BeiDou"]];
 const PAAISKINIMAI = {
+  pasikartojantis_trukdymas: "Tas pats trukdys toje pačioje stotyje kartojasi (≥ 3 kartai per 6 val.) – žinomas vietinis šaltinis. Registruojama, bet aliarmas nekartojamas, kad SIEM nebūtų užtvindyta.",
   trukdymas: "Į imtuvą patenka papildoma radijo energija: nukentėjo tik dalis dažnių, kitos juostos sveikos. Gamta taip neveikia – tikėtinas trukdytuvas.",
   klastojimas: "Požymiai, kurių gamta sukelti negali: signalai per stiprūs ar per vienodi, padėtis arba laikas meluoja. Palydovinis laikas gali būti klaidingas.",
   regioninis_trukdymas: "Trukdymas kelete stočių vienu metu – vienas galingas šaltinis. Vieta įvertinta pagal tai, kiek kur krito signalas.",
@@ -226,7 +227,7 @@ function kategorija(ip) {
   if (!ip) return "nera";
   if (ip.tipas === "atsistatė" || ip.priezastis === "normalu") return "gerai";
   if (/klastojimas/.test(ip.tipas)) return "klastojimas";
-  if (ip.lygis >= 10) return "ataka";
+  if (ip.lygis >= 6) return "ataka";
   return "gamta";
 }
 const SPALVA = { gerai: "--gerai", gamta: "--gamta", ataka: "--ataka", klastojimas: "--klastojimas", nera: "--nera" };

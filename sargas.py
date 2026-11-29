@@ -201,6 +201,10 @@ class Sargas:
                         f"TRUKDYMAS (pasitikėjimas {r.get('pasitikejimas', 0)}/100): {kur} ({', '.join(r['taisykles'])}). "
                         f"Generatorius {gen}: tikslumas išliks ~{iki} min.",
                         laikas_iki_gedimo_min=iki, generatorius=gen, agc_juostos=rod.get("agc_juostos"), **bendra)
+        elif p == "pasikartojantis_trukdymas":
+            self.ispeti(p, 6, st.kodas,
+                        f"Pasikartojantis trukdys: per 6 val. jau {rod.get('pasikartojimu_per_6_val', 3)}-as su tuo pačiu "
+                        f"pėdsaku ({', '.join(r['taisykles'])}). Žinomas vietinis šaltinis – aliarmas nekartojamas.", **bendra)
         else:
             self.ispeti(p, 3, st.kodas, "natūralus trikdis, aliarmas nekeliamas (" + ", ".join(r["taisykles"]) + ")",
                         **bendra)

@@ -31,6 +31,14 @@
     <group>gnss_trukdymas,</group>
   </rule>
 
+  <!-- Pasikartojantis vietinis trukdys (tas pats pėdsakas ≥ 3 kartus per 6 val.): žinomas šaltinis, mažesnis lygis -->
+  <rule id="100106" level="6">
+    <if_sid>100100</if_sid>
+    <field name="tipas">^pasikartojantis_trukdymas$</field>
+    <description>GNSS Sargas: pasikartojantis trukdys stotyje $(stotis) – žinomas vietinis šaltinis</description>
+    <group>gnss_trukdymas,</group>
+  </rule>
+
   <!-- Regioninis trukdymas: kelios stotys, su šaltinio vieta -->
   <rule id="100103" level="12">
     <if_sid>100100</if_sid>

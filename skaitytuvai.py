@@ -38,7 +38,48 @@ def _atidaryti_rinex(kelias):
 PILNI_MATAVIMAI = {"G": ("1", "2", "5"), "E": ("1", "5")}
 
 
-def skaityti_rinex(kelias, kryptys=True):
+PODELIO_VERSIJA = 1          # padidinti, kai keičiasi skaitytuvo rezultatas (tada senas podėlis nebenaudojamas)
+
+
+def _podelio_kelias(kelias, kryptys):
+    aplankas = os.path.join(os.path.dirname(os.path.abspath(kelias)), ".podelis")
+    return aplankas, os.path.join(aplankas, os.path.basename(kelias) + (".k" if kryptys else "") + ".pkl")
+
+
+def skaityti_rinex(kelias, kryptys=True, podelis=True):
+    """Kaip _skaityti_rinex, bet rezultatą saugo podėlyje (duomenys/.podelis/): RINEX išpakavimas ir
+    skaitymas trunka ~5 s failui, o podėlio įkėlimas – dalį sekundės. Pasikeitus failui (dydis, laikas),
+    navigacijos failui ar skaitytuvo versijai, failas perskaitomas iš naujo."""
+    if not podelis:
+        return _skaityti_rinex(kelias, kryptys)
+    import pickle
+    st = os.stat(kelias)
+    nav = None
+    if kryptys:
+        from orbitos import rasti_navigacija
+        nav = rasti_navigacija(kelias)
+    raktas = (PODELIO_VERSIJA, st.st_size, st.st_mtime, nav and os.path.getsize(nav))
+    aplankas, failas = _podelio_kelias(kelias, kryptys)
+    try:
+        with open(failas, "rb") as f:
+            issaugota = pickle.load(f)
+        if issaugota[0] == raktas:
+            return issaugota[1], issaugota[2]
+    except (OSError, EOFError, pickle.UnpicklingError, IndexError, ValueError):
+        pass
+    info, epochos = _skaityti_rinex(kelias, kryptys)
+    try:
+        os.makedirs(aplankas, exist_ok=True)
+        laikinas = f"{failas}.{os.getpid()}"
+        with open(laikinas, "wb") as f:
+            pickle.dump((raktas, info, epochos), f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(laikinas, failas)            # keli procesai gali rašyti vienu metu – rašome per laikiną failą
+    except OSError:
+        pass
+    return info, epochos
+
+
+def _skaityti_rinex(kelias, kryptys=True):
     """Skaito RINEX 3 stebėjimų failą.
 
     Kiekvienam palydovui ir juostai: stiprumas (S). GPS ir Galileo papildomai: "faze" (ciklai),

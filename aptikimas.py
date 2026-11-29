@@ -97,7 +97,9 @@ TRUKDYMO_RIBA, STIPRAUS_RIBA = 50, 60
 LYGIAI = {"normalu": 0, "atspindys_ar_uzstojimas": 3, "sniegas_ar_apledejimas": 3,
           "irangos_gedimas": 3, "priemimo_salygu_pokytis": 3, "uzstojimas_pagal_kauke": 3,
           "jonosferos_trikdis": 3, "atspindys_kartojasi": 3, "sistemos_anomalija": 3,
-          "trukdymas": 10, "klastojimas": 13}
+          "pasikartojantis_trukdymas": 6, "trukdymas": 10, "klastojimas": 13}
+PASIKARTOJIMO_LANGAS_S = 6 * 3600   # kiek laiko atgal ieškome to paties pėdsako trukdžių
+PASIKARTOJIMO_KARTU = 3             # po tiek tos pačios rūšies trukdžių tolesni – "pasikartojantis" (lygis 6)
 
 
 def siderine_baze(epochos, intervalas_s=30.0):
@@ -166,6 +168,10 @@ class Stotis:
         self.cmc = {}                            # (sistema, nr) -> pseudoatstumas − fazė (m)
         self.laikrodzio_pokytis = None           # paskutinių ramių epochų laikrodžio pokyčiai (m)
         self.dreifo_is_eiles = 0
+        self.laikrodzio_triuksmas = deque(maxlen=240)   # |nuokrypis| ramiu metu – imtuvo laikrodžio "norma" (2 val.)
+        self.laukiantis_suolis = None                    # šuolis, kurį patvirtinsime, jei kitą epochą jis nedings
+        self.suoliu_laikai = deque(maxlen=10)            # patvirtintų laikrodžio šuolių laikai
+        self.trukdziu_istorija = deque(maxlen=200)       # (laikas, pėdsakas, gylis) – pasikartojantiems trukdžiams
         self.nuo_r1 = 999                        # kiek epochų praėjo nuo paskutinio visų juostų kritimo (R1)
         self.koreliacija_is_eiles = 0            # R20: kiek epochų iš eilės stiprumas nepriklauso nuo aukščio
         # Telefonas (GnssLogger) siunčia kas 1 s, stotys kas 30 s
@@ -297,10 +303,37 @@ class Stotis:
                 # šuolį, ir lėtą "tempimą", kai klastotojas pakeičia laiko eigos greitį
                 nuokrypis = m - median(self.laikrodzio_pokytis)
                 rod["laikrodzio_nuokrypis_m"] = round(nuokrypis, 1)
-                suolis = abs(nuokrypis) > LAIKRODZIO_SUOLIS_M
-                self.dreifo_is_eiles = self.dreifo_is_eiles + 1 if abs(nuokrypis) > LAIKRODZIO_DREIFAS_M else 0
+                # Riba prisitaiko prie imtuvo: kai kurie (pvz. Topcon) laikrodį koreguoja kas epochą 1–3 µs
+                # žingsniais. Riba – ne mažiau 300 m ir ne mažiau 10× įprasto šio imtuvo triukšmo (95 proc.).
+                norma = sorted(self.laikrodzio_triuksmas)[int(len(self.laikrodzio_triuksmas) * 0.95)] \
+                    if len(self.laikrodzio_triuksmas) >= 20 else 0.0
+                suolio_riba = max(LAIKRODZIO_SUOLIS_M, 10 * norma)
+                dreifo_riba = max(LAIKRODZIO_DREIFAS_M, 4 * norma)
+                # Šuolis patvirtinamas tik jei KITĄ epochą nedingsta: vienos epochos matavimo klaida
+                # (pvz. Javad imtuvuose) kitą epochą grįžta atgal (nuokrypis ≈ −šuolis).
+                if self.laukiantis_suolis is not None:
+                    grizo = abs(nuokrypis + self.laukiantis_suolis) < 0.3 * abs(self.laukiantis_suolis)
+                    self.laukiantis_suolis = None
+                    if grizo:
+                        nuokrypis = 0.0
+                    else:
+                        # Pavienį laikrodžio perstatymą daro ir patys imtuvai (pvz. Javad). Klastotojas laiką
+                        # stumia toliau, todėl aliarmas – kai šuolių ≥ 2 per 10 min (arba veikia "tempimas").
+                        t_dab = self.paskutinis_laikas or 0
+                        self.suoliu_laikai.append(t_dab)
+                        suolis = sum(1 for x in self.suoliu_laikai if t_dab - x <= 600) >= 2
+                        rod["laikrodzio_suolis"] = True
+                elif abs(nuokrypis) > suolio_riba:
+                    self.laukiantis_suolis = nuokrypis
+                self.dreifo_is_eiles = self.dreifo_is_eiles + 1 if dreifo_riba < abs(nuokrypis) <= suolio_riba else 0
                 dreifas = self.dreifo_is_eiles >= 2
-            if not (suolis or self.dreifo_is_eiles):     # įtartinų epochų į įprasto dreifo bazę nededame
+                if self.dreifo_is_eiles > 10:
+                    # 5 min kitokia laiko eiga – imtuvas pakeitė režimą; priimame kaip naują normą
+                    self.laikrodzio_pokytis.clear()
+                    self.dreifo_is_eiles = 0
+                elif not (suolis or self.dreifo_is_eiles or self.laukiantis_suolis is not None):
+                    self.laikrodzio_triuksmas.append(abs(nuokrypis))
+            if not (suolis or self.dreifo_is_eiles or self.laukiantis_suolis is not None):
                 if self.laikrodzio_pokytis is None:
                     self.laikrodzio_pokytis = deque(maxlen=20)
                 self.laikrodzio_pokytis.append(m)
@@ -539,7 +572,7 @@ class Stotis:
         kor = rod.get("cn0_aukscio_koreliacija")
         if not self.telefonas and kor is not None:
             self.koreliacija_is_eiles = self.koreliacija_is_eiles + 1 if kor < KORELIACIJA_RIBA else 0
-            if self.koreliacija_is_eiles >= 2 and ((l1 or 0) >= 1.0 or rod.get("l1_sklaida_db", 99) < 2.0):
+            if self.koreliacija_is_eiles >= 2 and ((l1 or 0) >= 1.0 or rod.get("l1_sklaida_db", 99) < 1.2):
                 t.append("R20")
         # R14: tas pats neįprastas signalas buvo ir vakar, kai palydovai buvo toje pačioje vietoje danguje
         if self.vakar and paros_sek is not None and len(neiprasti) >= 4:
@@ -562,13 +595,19 @@ class Stotis:
         # 3. Priežastis
         self.nuo_r1 = 0 if "R1" in t else self.nuo_r1 + 1
         r["priezastis"], stiprus = self._priezastis(t, l1, kita, prarasta, rod)
+        if r["priezastis"] == "trukdymas" and not self.telefonas:
+            r["trukdzio_pedsakas"] = self._pedsakas(rod, l1, kita)
+            kartu = self._pasikartojimai(r["trukdzio_pedsakas"])
+            if kartu >= PASIKARTOJIMO_KARTU:
+                r["priezastis"] = "pasikartojantis_trukdymas"
+                rod["pasikartojimu_per_6_val"] = kartu
         r["lygis"] = LYGIAI[r["priezastis"]]
         r["stiprus"] = stiprus
         r["pasitikejimas"] = rod.get("pasitikejimas", 0)
 
         # 4. Bazes atnaujiname tik ramiu metu, kad ataka "neužnuodytų" bazės
         # Natūralus trikdis, trunkantis > 10 min (20 epochų), tampa "nauja norma" (pvz. pasikeitė antena).
-        naturalus = r["priezastis"] not in ("normalu", "trukdymas", "klastojimas")
+        naturalus = r["priezastis"] not in ("normalu", "trukdymas", "pasikartojantis_trukdymas", "klastojimas")
         self.naturalus_is_eiles = self.naturalus_is_eiles + 1 if naturalus else 0
         if r["priezastis"] in ("normalu", "priemimo_salygu_pokytis") or self.naturalus_is_eiles > 20:
             self._atnaujinti_bazes(epocha)
@@ -674,6 +713,19 @@ class Stotis:
             return "priemimo_salygu_pokytis", False
         return "normalu", False
 
+    def _pedsakas(self, rod, l1, kita):
+        """Trukdžio pėdsakas palyginimui: kurios sistemos (L1 srityje) ir kuri juostos pusė nukentėjo."""
+        sist = rod.get("sistemu_l1_pokytis_db") or {}
+        krito = tuple(sorted(s for s, v in sist.items() if v <= -SISTEMOS_KRITIMAS_DB))
+        gylis = min([v for v in sist.values()] + [l1 or 0, kita or 0])
+        return krito, rod.get("nukentejo", "L1"), round(gylis, 1)
+
+    def _pasikartojimai(self, pedsakas):
+        """Kiek per paskutines 6 val. buvo trukdžių su tuo pačiu pėdsaku ir ne silpnesniu nei dabar −3 dB."""
+        t = self.paskutinis_laikas or 0
+        return sum(1 for (tt, p) in self.trukdziu_istorija
+                   if t - tt <= PASIKARTOJIMO_LANGAS_S and p[:2] == pedsakas[:2] and pedsakas[2] >= p[2] - 3)
+
     def patvirtinti(self, rezultatas):
         """Patvirtina būseną tik jei ji kartojasi pakankamai epochų. Grąžina įvykį arba None.
 
@@ -697,6 +749,8 @@ class Stotis:
             self.busena = p
             if p != "normalu":
                 self.ivykio_pradzia = rezultatas["duomenu_laikas"]
+            if p in ("trukdymas", "pasikartojantis_trukdymas") and rezultatas.get("trukdzio_pedsakas"):
+                self.trukdziu_istorija.append((self.paskutinis_laikas or 0, rezultatas["trukdzio_pedsakas"]))
             return {"nauja": p, "ankstesne": ankstesne}
         return None
 
